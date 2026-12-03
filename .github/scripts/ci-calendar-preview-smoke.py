@@ -91,7 +91,11 @@ def main():
             adb("shell", "am", "start", "-W", "-n", f"{PREVIEW}/{MAIN}")
             find("З днем народження, CiCloud!*")
             click("Зберегти SVG")
-            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            # AOSP may consume the first Back only to dismiss the filename keyboard.
+            for _ in range(3):
+                if find("Підготовлено. Наступний крок: зберегти SVG.", required=False, tries=1) is not None:
+                    break
+                adb("shell", "input", "keyevent", "KEYCODE_BACK")
             find("Підготовлено. Наступний крок: зберегти SVG.")
             click("Зберегти SVG")
             click("Save", "SAVE")

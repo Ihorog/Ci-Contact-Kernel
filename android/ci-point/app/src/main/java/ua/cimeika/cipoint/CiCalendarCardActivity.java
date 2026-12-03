@@ -209,8 +209,10 @@ public final class CiCalendarCardActivity extends Activity {
     }
 
     private void updateContext() {
-        boolean exported = preparedSvg != null && store.getLong("exportedAt", 0L) > 0L;
-        context.setText(CiCalendarContext.derive(LocalDate.now(), selectedDay, preparedSvg != null, exported).description());
+        boolean prepared = selectedId != null && selectedId.equals(store.getString("preparedId", "legacy"))
+                && !store.getString("name", "").isEmpty() && !store.getString("day", "").isEmpty();
+        boolean exported = prepared && store.getLong("exportedAt", 0L) > 0L;
+        context.setText(CiCalendarContext.derive(LocalDate.now(), selectedDay, prepared, exported).description());
     }
 
     private void clear() {

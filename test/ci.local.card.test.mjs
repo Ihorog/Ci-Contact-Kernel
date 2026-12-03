@@ -63,3 +63,16 @@ test('Vercel preview cold-start uses ephemeral memory and exposes status without
   await request(preview).get('/ci/memory').expect(404);
   await request(preview).get('/mcp/keenetic').expect(404);
 });
+
+test('Web agrees with all shared native calendar-context cases', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const {deriveCalendarContext} = await import('../public/ci-local-card.mjs');
+  const input = await readFile(new URL('./fixtures/calendar-context.tsv', import.meta.url), 'utf8');
+  const cases = input.trim().split('\n');
+  assert.ok(cases.length > 0);
+  for (const line of cases) {
+    const [name,today,date,prepared,exported,step,due] = line.split('\t');
+    assert.deepEqual(deriveCalendarContext(today,date,prepared === 'true',exported === 'true'),
+      {step,preparationDay:due === '-' ? null : due}, name);
+  }
+});

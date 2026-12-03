@@ -1,4 +1,5 @@
 const STORAGE_KEY = 'ci.local.birthday-card.v1';
+const DRAFT_KEY = 'ci.local.birthday-draft.v1';
 const LIFE_DAYS = 7;
 const DAY_MS = 86_400_000;
 const escapeXml = value => value.replace(/[<>&"']/g, c => ({'<':'&lt;', '>':'&gt;', '&':'&amp;', '"':'&quot;', "'":'&apos;'}[c]));
@@ -64,6 +65,18 @@ export function readCalendarDays(text, now = new Date()) {
   return events.sort((a,b) => a.date.localeCompare(b.date));
 }
 
+export function deriveCalendarContext(today, eventDay, prepared, exported) {
+  const start = utcDay(today), event = utcDay(eventDay);
+  if (!Number.isFinite(start) || !Number.isFinite(event)) {
+    return { step: 'SELECT_EVENT', preparationDay: null };
+  }
+  const preparationDay = new Date(Math.max(start, event - DAY_MS)).toISOString().slice(0, 10);
+  const step = exported && prepared ? 'COMPLETE' :
+    (start > event + LIFE_DAYS * DAY_MS || (!prepared && start > event)) ? 'EXPIRED' :
+    prepared ? 'EXPORT' : 'CONFIRM_AND_PREPARE';
+  return { step, preparationDay };
+}
+
 export function prepareCard(name, date, now = new Date()) {
   const clean = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f\ufffe\uffff]/g, ' ').trim() : '';
   const day = utcDay(date);
@@ -102,7 +115,7 @@ function mount(doc) {
   const form = byId('form');
   if (!form) return;
   const name = byId('name'), date = byId('date'), status = byId('status'), preview = byId('preview');
-  const open = byId('open'), download = byId('export'), clear = byId('clear');
+  const open = byId('open'), download = byId('export'), clear = byId('clear'), context = byId('context');
   const calendar = byId('ics'), eventSelect = byId('event'), calendarStatus = byId('ics-status');
   let choices = [];
   let calendarRead = 0;
@@ -132,8 +145,21 @@ function mount(doc) {
   });
   eventSelect.addEventListener('change', () => {
     const event = choices[eventSelect.value];
-    if (event) date.value = event.date;
+    if (event) {
+      date.value = event.date;
+      name.value = '';
+      openDraft(event.date);
+    } else {
+      date.value = '';
+      openDraft(null);
+    }
   });
+  date.addEventListener('change', () => {
+    eventSelect.value = '';
+    if (date.value) openDraft(date.value);
+    else openDraft(null);
+  });
+  let draftDay = null;
   let record = null;
   let preparedSvg = null;
   let visible = false;
@@ -142,41 +168,68 @@ function mount(doc) {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       record = restoreCard(raw);
+      const pending = localStorage.getItem(DRAFT_KEY);
+      draftDay = Number.isFinite(utcDay(pending)) ? pending : null;
+      if (draftDay) date.value = draftDay;
       error = raw && !record ? 'Не вдалося відновити запис. Збережи нову листівку або видали старий запис.' : '';
-      clear.disabled = !raw;
+      clear.disabled = !raw && !draftDay;
     } catch {
       record = null;
+      draftDay = null;
       error = 'Браузер не дозволяє локальне збереження.';
       clear.disabled = true;
     }
     preparedSvg = record ? cardSvg(record) : null;
     draw();
   }
+  function openDraft(day) {
+    draftDay = day;
+    visible = false;
+    try {
+      if (day) localStorage.setItem(DRAFT_KEY, day);
+      else localStorage.removeItem(DRAFT_KEY);
+      clear.disabled = !day && !record;
+    } catch {
+      error = 'Браузер не дозволяє зберегти вибір події.';
+    }
+    draw();
+  }
   function draw() {
     const expired = record && isExpired(record);
-    open.disabled = !record || Boolean(expired);
+    open.disabled = !record || Boolean(expired) || Boolean(draftDay);
     download.disabled = open.disabled || !visible;
     open.setAttribute('aria-expanded', String(visible && !open.disabled));
     preview.hidden = !visible || open.disabled;
     preview.textContent = preview.hidden ? '' : `З днем народження, ${record.name}!\nРадості, тепла й гарних моментів!`;
-    status.textContent = error || (expired ? 'Дата минула: підготуй нову листівку.' :
+    status.textContent = error || (draftDay ? 'Дата обрана. Підтвердь ім’я для нової листівки.' :
+      expired ? 'Дата минула: підготуй нову листівку.' :
       record ? `Готова локально · дата події: ${record.date}` : 'Поки немає підготовленої листівки.');
+    const {step, preparationDay} = deriveCalendarContext(dateText(), draftDay || record?.date, !!record && !draftDay, false);
+    const labels = {
+      SELECT_EVENT: 'Наступний крок: вибрати подію або вказати дату.',
+      CONFIRM_AND_PREPARE: `Пропозиція: підготувати до ${preparationDay}.`,
+      EXPIRED: 'Дата минула. Для нового плану вибери актуальну подію.',
+      EXPORT: 'Підготовлено. Наступний крок: завантажити SVG.',
+    };
+    context.textContent = labels[step] || '';
   }
   form.addEventListener('submit', event => {
     event.preventDefault();
     try {
       const next = prepareCard(name.value, date.value);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      localStorage.removeItem(DRAFT_KEY);
+      draftDay = null;
       visible = false;
-      load();
       form.reset();
+      load();
     } catch (e) {
       status.textContent = e instanceof DOMException ? 'Не вдалося зберегти листівку в браузері.' : e.message;
     }
   });
   open.addEventListener('click', () => { visible = true; draw(); });
   download.addEventListener('click', () => {
-    if (!record || !preparedSvg || isExpired(record) || !visible) return;
+    if (!record || !preparedSvg || isExpired(record) || !visible || draftDay) return;
     const url = URL.createObjectURL(new Blob([preparedSvg], {type:'image/svg+xml;charset=utf-8'}));
     const a = doc.createElement('a');
     a.href = url;
@@ -186,11 +239,11 @@ function mount(doc) {
     status.textContent = 'Запит на завантаження передано браузеру.';
   });
   clear.addEventListener('click', () => {
-    try { localStorage.removeItem(STORAGE_KEY); visible = false; form.reset(); load(); }
+    try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(DRAFT_KEY); draftDay = null; visible = false; form.reset(); load(); }
     catch { status.textContent = 'Не вдалося видалити локальний запис.'; }
   });
   window.addEventListener('storage', event => {
-    if (event.key === STORAGE_KEY || event.key === null) { visible = false; load(); }
+    if (event.key === STORAGE_KEY || event.key === DRAFT_KEY || event.key === null) { visible = false; load(); }
   });
   doc.addEventListener('visibilitychange', () => { if (!doc.hidden) draw(); });
   load();

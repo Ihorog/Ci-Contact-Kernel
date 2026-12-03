@@ -1,5 +1,5 @@
 /* Offline shell for Ci Point only; no API responses or user data are cached. */
-const CACHE = 'ci-local-card-shell-v2';
+const CACHE = 'ci-local-card-shell-v3';
 const PATHS = ['/ci-widget.html', '/ci-local-card.mjs', '/ci-mark-dark.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(PATHS)));

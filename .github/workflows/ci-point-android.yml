@@ -9,6 +9,8 @@ on:
       - 'public/ci-widget.html'
       - 'public/ci-local-card*'
       - 'vercel.json'
+      - 'test/fixtures/calendar-context.tsv'
+      - 'test/android/CiCalendarContextContract.java'
       - 'Cipole (2).png'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
@@ -41,6 +43,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Verify shared calendar context contract
+        run: |
+          out="$(mktemp -d)"
+          javac -d "$out" android/ci-point/app/src/main/java/ua/cimeika/cipoint/CiCalendarContext.java test/android/CiCalendarContextContract.java
+          java -cp "$out" ua.cimeika.cipoint.CiCalendarContextContract test/fixtures/calendar-context.tsv
 
       - name: Verify context action runtime
         run: python3 -m unittest discover -s tools/local-ai -p 'test_*.py'

@@ -22,5 +22,19 @@ public final class CiCalendarContextContract {
         }
         if (count == 0) throw new AssertionError("no test vectors");
         System.out.println("CI_CALENDAR_CONTEXT_CONTRACT=PASS " + count);
+        if (args.length != 3) throw new AssertionError("missing annual fixtures");
+        int annual = 0;
+        for (String line : Files.readAllLines(Path.of(args[2]))) {
+            if (line.isBlank()) continue;
+            String[] c = line.split("\t", 2);
+            try (var input = Files.newInputStream(Path.of(args[1]))) {
+                String actual = CiCalendarCard.read(input, LocalDate.parse(c[0])).stream()
+                        .map(e -> e.day + "=" + e.title).collect(java.util.stream.Collectors.joining("|"));
+                if (!actual.equals(c[1])) throw new AssertionError(c[0] + ": " + actual);
+            }
+            annual++;
+        }
+        if (annual == 0) throw new AssertionError("no annual fixtures");
+        System.out.println("CI_CALENDAR_ANNUAL_CONTRACT=PASS " + annual);
     }
 }

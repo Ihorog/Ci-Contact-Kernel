@@ -76,3 +76,15 @@ test('Web agrees with all shared native calendar-context cases', async () => {
       {step,preparationDay:due === '-' ? null : due}, name);
   }
 });
+
+test('Web annual .ics uses the same calendar fixtures as Android', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const [ics, input] = await Promise.all(['calendar-annual.ics', 'calendar-annual.tsv']
+    .map(file => readFile(new URL('./fixtures/' + file, import.meta.url), 'utf8')));
+  for (const line of input.trim().split('\n')) {
+    const [today, expected] = line.split('\t');
+    const actual = readCalendarDays(ics, new Date(today + 'T12:00:00'))
+      .map(event => event.date + '=' + event.title).join('|');
+    assert.equal(actual, expected, today);
+  }
+});

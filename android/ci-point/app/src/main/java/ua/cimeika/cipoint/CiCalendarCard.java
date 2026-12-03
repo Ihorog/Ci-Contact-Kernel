@@ -10,6 +10,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Locale;
 
 final class CiCalendarCard {
@@ -23,6 +25,28 @@ final class CiCalendarCard {
             this.day = day;
             this.title = title;
         }
+    }
+
+    private static final class Entry {
+        LocalDate day;
+        String title = "";
+        boolean skip;
+        boolean sawStart;
+        boolean annual;
+        final List<String> uids = new ArrayList<>();
+    }
+
+    private static LocalDate nextAnnualDay(LocalDate first, LocalDate today) {
+        int start = Math.max(first.getYear(), today.getYear());
+        for (int year = start; year <= Math.min(9999, start + 8); year++) {
+            try {
+                LocalDate day = LocalDate.of(year, first.getMonthValue(), first.getDayOfMonth());
+                if (!day.isBefore(today) && !day.isBefore(first)) return day;
+            } catch (java.time.DateTimeException ignored) {
+                // February 29 does not occur in every year.
+            }
+        }
+        return null;
     }
 
     static List<Event> read(InputStream input, LocalDate today) throws IOException {
@@ -41,12 +65,10 @@ final class CiCalendarCard {
                 || !"END:VCALENDAR".equalsIgnoreCase(lines[lines.length - 1])) {
             throw new IOException("Вибери файл календаря .ics.");
         }
-        List<Event> events = new ArrayList<>();
+        List<Entry> entries = new ArrayList<>();
+        Map<String,Integer> uids = new HashMap<>();
         ArrayDeque<String> stack = new ArrayDeque<>();
-        LocalDate day = null;
-        String title = "";
-        boolean skip = false;
-        boolean sawStart = false;
+        Entry entry = null;
         for (String line : lines) {
             int colon = line.indexOf(':');
             if (colon < 0) continue;
@@ -55,41 +77,58 @@ final class CiCalendarCard {
             if ("BEGIN".equals(property)) {
                 String type = value.toUpperCase(Locale.ROOT);
                 if ("VEVENT".equals(type) && stack.size() == 1 && "VCALENDAR".equals(stack.peek())) {
-                    day = null;
-                    title = "";
-                    skip = false;
-                    sawStart = false;
+                    entry = new Entry();
                 }
                 stack.push(type);
             } else if ("END".equals(property)) {
                 if (stack.isEmpty() || !stack.peek().equalsIgnoreCase(value)) {
                     throw new IOException("Пошкоджена структура календаря.");
                 }
-                if (stack.size() == 2 && "VEVENT".equals(stack.peek()) && !skip
-                        && day != null && !day.isBefore(today) && !title.isEmpty()) {
-                    if (events.size() == 200) throw new IOException("Забагато подій у файлі.");
-                    events.add(new Event(day, title));
+                if (stack.size() == 2 && entry != null && "VEVENT".equals(stack.peek())) {
+                    entries.add(entry);
+                    for (String uid : entry.uids) uids.merge(uid, 1, Integer::sum);
+                    entry = null;
                 }
                 stack.pop();
-            } else if (stack.size() == 2 && "VEVENT".equals(stack.peek())) {
+            } else if (stack.size() == 2 && entry != null && "VEVENT".equals(stack.peek())) {
                 String key = property.split(";", 2)[0];
                 if ("DTSTART".equals(key)) {
-                    if (sawStart) skip = true;
-                    sawStart = true;
+                    if (entry.sawStart) entry.skip = true;
+                    entry.sawStart = true;
                     if (value.matches("[0-9]{8}") && ("DTSTART".equals(property) || "DTSTART;VALUE=DATE".equals(property))) {
-                        try { day = LocalDate.parse(value, DateTimeFormatter.BASIC_ISO_DATE); }
-                        catch (java.time.DateTimeException ignored) { skip = true; }
+                        try { entry.day = LocalDate.parse(value, DateTimeFormatter.BASIC_ISO_DATE); }
+                        catch (java.time.DateTimeException ignored) { entry.skip = true; }
                     }
                 } else if ("SUMMARY".equals(key)) {
-                    title = value.replaceAll("\\\\[nN]", " ").replace("\\,", ",").replace("\\;", ";").trim();
-                    if (title.length() > 160) title = title.substring(0, 160);
-                } else if ("RRULE".equals(key) || "RDATE".equals(key) || "RECURRENCE-ID".equals(key)
-                        || ("STATUS".equals(key) && "CANCELLED".equalsIgnoreCase(value))) {
-                    skip = true;
+                    entry.title = value.replaceAll("\\\\[nN]", " ").replace("\\,", ",").replace("\\;", ";").trim();
+                    if (entry.title.length() > 160) entry.title = entry.title.substring(0, 160);
+                } else if ("UID".equals(key)) {
+                    entry.uids.add(value.trim());
+                } else if ("RRULE".equals(key)) {
+                    if (entry.annual || !"RRULE".equals(property) || !"FREQ=YEARLY".equalsIgnoreCase(value)) {
+                        entry.skip = true;
+                    }
+                    entry.annual = true;
+                } else if ("RDATE".equals(key) || "EXDATE".equals(key) || "EXRULE".equals(key)
+                        || "RECURRENCE-ID".equals(key) || ("STATUS".equals(key) && "CANCELLED".equalsIgnoreCase(value))) {
+                    entry.skip = true;
                 }
             }
         }
         if (!stack.isEmpty()) throw new IOException("Пошкоджена структура календаря.");
+        List<Event> events = new ArrayList<>();
+        for (Entry event : entries) {
+            if (event.skip || event.day == null || event.title.isEmpty()) continue;
+            LocalDate day = event.day;
+            if (event.annual) {
+                if (event.uids.size() != 1 || event.uids.get(0).isEmpty()
+                        || uids.getOrDefault(event.uids.get(0), 0) != 1) continue;
+                day = nextAnnualDay(day, today);
+            }
+            if (day == null || day.isBefore(today)) continue;
+            if (events.size() == 200) throw new IOException("Забагато подій у файлі.");
+            events.add(new Event(day, event.title));
+        }
         events.sort(Comparator.comparing(e -> e.day));
         return events;
     }

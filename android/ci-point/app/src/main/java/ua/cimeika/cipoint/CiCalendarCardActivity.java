@@ -50,7 +50,7 @@ public final class CiCalendarCardActivity extends Activity {
         title.setText("Сі · Листівка");
         body.addView(title);
         TextView intro = new TextView(this);
-        intro.setText("Вибери майбутню одноразову подію на весь день з файла .ics. Файл читається тільки на пристрої.");
+        intro.setText("Вибери подію на весь день з файла .ics: одноразову або просту щорічну без винятків. Файл читається тільки на пристрої.");
         body.addView(intro);
         button(body, "Вибрати файл .ics", this::openCalendar);
         name = new EditText(this);
@@ -153,7 +153,7 @@ public final class CiCalendarCardActivity extends Activity {
 
     private void offer(List<CiCalendarCard.Event> events) {
         if (events.isEmpty()) {
-            status.setText("Немає майбутніх одноразових подій на весь день.");
+            status.setText("Немає підтримуваних майбутніх подій на весь день.");
             return;
         }
         String[] labels = new String[events.size()];

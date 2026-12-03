@@ -16,13 +16,23 @@ function unescapeCalendarText(value) {
   return value.replace(/\\([nN,;\\])/g, (_, c) => /n/i.test(c) ? ' ' : c);
 }
 
+function nextAnnualDay(first, today) {
+  const start = Math.max(Number(first.slice(0, 4)), Number(today.slice(0, 4)));
+  for (let year = start; year <= Math.min(9999, start + 8); year++) {
+    const day = String(year).padStart(4, '0') + first.slice(4);
+    if (day >= today && day >= first && Number.isFinite(utcDay(day))) return day;
+  }
+  return null;
+}
+
 export function readCalendarDays(text, now = new Date()) {
   if (typeof text !== 'string' || text.length > MAX_ICS) throw new Error('Файл календаря завеликий.');
   const lines = text.replace(/^\uFEFF/, '').replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
   if (lines[0]?.toUpperCase() !== 'BEGIN:VCALENDAR' || lines.filter(Boolean).at(-1)?.toUpperCase() !== 'END:VCALENDAR') {
     throw new Error('Файл не схожий на календар .ics.');
   }
-  const events = [];
+  const entries = [];
+  const uids = new Map();
   const stack = [];
   let entry = null;
   for (const line of lines) {
@@ -36,10 +46,8 @@ export function readCalendarDays(text, now = new Date()) {
       } else {
         if (stack.at(-1) !== value) throw new Error('Некоректна структура календаря.');
         if (value === 'VEVENT' && stack.length === 2 && entry) {
-          if (entry.date && entry.title && !entry.skip && utcDay(entry.date) >= utcDay(dateText(now))) {
-            if (events.length >= 200) throw new Error('Забагато подій. Вибери менший файл календаря.');
-            events.push({ date: entry.date, title: entry.title });
-          }
+          entries.push(entry);
+          for (const uid of entry.uids || []) uids.set(uid, (uids.get(uid) || 0) + 1);
           entry = null;
         }
         stack.pop();
@@ -47,7 +55,7 @@ export function readCalendarDays(text, now = new Date()) {
       continue;
     }
     if (!entry || stack.length !== 2 || stack.at(-1) !== 'VEVENT') continue;
-    const m = /^(DTSTART|SUMMARY|RRULE|RDATE|RECURRENCE-ID|STATUS)((?:;[^:]*)?):(.*)$/i.exec(line);
+    const m = /^(DTSTART|SUMMARY|RRULE|RDATE|EXDATE|EXRULE|RECURRENCE-ID|STATUS|UID)((?:;[^:]*)?):(.*)$/i.exec(line);
     if (!m) continue;
     const [, rawKey, params, value] = m;
     const key = rawKey.toUpperCase();
@@ -57,11 +65,30 @@ export function readCalendarDays(text, now = new Date()) {
       entry.date = /^(;VALUE=DATE)?$/i.test(params) && match ? match.slice(1).join('-') : null;
     } else if (key === 'SUMMARY') {
       entry.title = unescapeCalendarText(value).trim().slice(0,160);
+    } else if (key === 'UID') {
+      (entry.uids ||= []).push(value.trim());
+    } else if (key === 'RRULE') {
+      if (entry.annual || params || value.toUpperCase() !== 'FREQ=YEARLY') entry.skip = true;
+      entry.annual = true;
     } else if (key !== 'STATUS' || value.toUpperCase() === 'CANCELLED') {
       entry.skip = true;
     }
   }
   if (stack.length) throw new Error('Некоректна структура календаря.');
+  const events = [];
+  const today = dateText(now);
+  for (const entry of entries) {
+    if (entry.skip || !entry.title || !Number.isFinite(utcDay(entry.date))) continue;
+    let day = entry.date;
+    if (entry.annual) {
+      const [uid] = entry.uids || [];
+      if (!uid || entry.uids.length !== 1 || uids.get(uid) !== 1) continue;
+      day = nextAnnualDay(day, today);
+    }
+    if (!day || day < today) continue;
+    if (events.length === 200) throw new Error('Забагато подій. Вибери менший файл календаря.');
+    events.push({ date: day, title: entry.title });
+  }
   return events.sort((a,b) => a.date.localeCompare(b.date));
 }
 
@@ -140,7 +167,7 @@ function mount(doc) {
       }
       eventSelect.disabled = !choices.length;
       calendarStatus.textContent = choices.length ? 'Вибери подію, потім підтвердь ім’я для привітання.' :
-        'Немає майбутніх одноразових подій на весь день.';
+        'Немає підтримуваних майбутніх подій на весь день.';
     } catch (e) { if (readId === calendarRead) calendarStatus.textContent = e.message; }
   });
   eventSelect.addEventListener('change', () => {

@@ -53,6 +53,7 @@ final class CiVoiceController {
     private boolean ttsReady;
     private boolean resumeAfterSpeech;
     private int listenRequestId;
+    private int busyRetries;
     private Runnable pendingRetry;
 
     CiVoiceController(Context context, Callback callback) {
@@ -105,6 +106,7 @@ final class CiVoiceController {
     private void startConversation() {
         if (closed) return;
         conversationActive = true;
+        busyRetries = 0;
         startListening(true);
     }
 
@@ -190,7 +192,12 @@ final class CiVoiceController {
                 }
 
                 if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                    scheduleRetry(false, 220L);
+                    if (++busyRetries <= 2) {
+                        scheduleRetry(false, 220L * busyRetries);
+                    } else {
+                        stopConversation();
+                        callback.onError("speech_busy");
+                    }
                     return;
                 }
 
@@ -222,6 +229,22 @@ final class CiVoiceController {
                     return;
                 }
                 callback.onTranscript(text);
+                if (text.matches("(?iu)^(котра (зараз )?година|який зараз час)[?!.]?$")) {
+                    String time = android.text.format.DateFormat.getTimeFormat(context).format(new java.util.Date());
+                    JSONObject result = new JSONObject();
+                    try {
+                        result.put("action", "answer");
+                        result.put("answer", time);
+                        result.put("projection", new JSONObject().put("state", "result").put("message", time));
+                    } catch (org.json.JSONException exc) {
+                        stopConversation();
+                        callback.onError("time_result_error");
+                        return;
+                    }
+                    callback.onResult(result);
+                    speakAndResume(time);
+                    return;
+                }
                 submit(text);
             }
 
@@ -284,6 +307,11 @@ final class CiVoiceController {
                     throw lastError != null ? lastError : new IllegalStateException("no_ci_endpoint");
                 }
                 if (closed || !conversationActive) return;
+                if ("open_gpt".equals(result.optString("action")) && !text.trim().matches(
+                        "(?iu)^(?:будь ласка[, ]+)?(?:відкрий|відкрити|запусти|покажи|open|launch)\\s+(?:чат(?:\\s+(?:із|з))?\\s+)?(?:gpt|chatgpt|чат|чатгпт|джипіті)[.!?]?$")) {
+                    result = new JSONObject().put("action", "answer")
+                            .put("answer", "Не вдалося виконати команду у Ci.");
+                }
                 callback.onResult(result);
 
                 String spoken = spokenAnswer(result);

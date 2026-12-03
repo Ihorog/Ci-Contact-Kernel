@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('node:os');
 const { CiOrchestrator } = require('./ciOrchestrator');
 const { proxyKeeneticMcp, statusKeeneticConfig } = require('./keeneticMcpGateway');
 const { createMemoryStore, createVodyanyiService } = require('./vodyanyi');
@@ -126,10 +127,23 @@ function requireMaintainerAuth(env, rateLimiter) {
 
 function createApp(options = {}) {
   const app = express();
-  const orchestrator = options.orchestrator || new CiOrchestrator(options);
-  const kernel = options.kernel || createKernel(options);
-  const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
   const runtimeEnv = options.env || process.env;
+  const preview = runtimeEnv.VERCEL === '1' && runtimeEnv.VERCEL_ENV === 'preview';
+  const previewData = path.join(os.tmpdir(), 'ci-contact-kernel-preview');
+  const orchestrator = options.orchestrator || new CiOrchestrator(preview
+    ? { ...options, memoryFilePath: path.join(previewData, 'orchestrator.jsonl') }
+    : options);
+  const kernel = options.kernel || createKernel(preview
+    ? { ...options, memoryFilePath: path.join(previewData, 'kernel.jsonl') }
+    : options);
+  const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
+  // Preview cold starts must not rely on the deployment filesystem or expose
+  // API actions backed by production credentials. Only status is served here.
+  if (preview) {
+    app.get('/ci/status', (_req, res) => res.json({ ok: true, mode: 'preview-read-only', storage: 'ephemeral' }));
+    app.use((_req, res) => res.status(404).json({ error: 'Not available in preview.' }));
+    return app;
+  }
   const vodyanyi = options.vodyanyiService || createVodyanyiService({
     env: runtimeEnv,
     fetchImpl: options.fetchImpl || globalThis.fetch,

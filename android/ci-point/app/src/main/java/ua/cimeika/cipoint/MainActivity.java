@@ -18,6 +18,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (BuildConfig.CI_CALENDAR_PREVIEW) {
+            startActivity(new Intent(this, CiCalendarCardActivity.class));
+            finish();
+            return;
+        }
         requestCiPermissions();
     }
 

@@ -42,6 +42,13 @@
     <section class="card full" aria-labelledby="local-card-title">
       <h2 id="local-card-title">Ci Point · Листівка до події</h2>
       <p>Підготуй привітання з дня народження заздалегідь. Ім’я, дата та листівка залишаються в цьому браузері, доки ти не завантажиш файл.</p>
+      <details>
+        <summary>Вибрати подію з календаря</summary>
+        <p>Відкрий вибраний файл .ics і вибери майбутню подію на весь день. Файл не передається й не зберігається.</p>
+        <label>Файл календаря <input id="local-card-ics" type="file" accept=".ics,text/calendar"></label>
+        <label>Подія <select id="local-card-event" disabled><option value="">Нічого не вибрано</option></select></label>
+        <p id="local-card-ics-status" role="status"></p>
+      </details>
       <form id="local-card-form" class="local-form">
         <label>Ім’я <input id="local-card-name" type="text" maxlength="64" required></label>
         <label>Дата події <input id="local-card-date" type="date" required></label>

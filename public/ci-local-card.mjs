@@ -10,6 +10,60 @@ function utcDay(value) {
   return Number.isFinite(t) && new Date(t).toISOString().slice(0,10) === value ? t : NaN;
 }
 
+const MAX_ICS = 256 * 1024;
+function unescapeCalendarText(value) {
+  return value.replace(/\\([nN,;\\])/g, (_, c) => /n/i.test(c) ? ' ' : c);
+}
+
+export function readCalendarDays(text, now = new Date()) {
+  if (typeof text !== 'string' || text.length > MAX_ICS) throw new Error('Файл календаря завеликий.');
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r?\n[ \t]/g, '').split(/\r?\n/);
+  if (lines[0]?.toUpperCase() !== 'BEGIN:VCALENDAR' || lines.filter(Boolean).at(-1)?.toUpperCase() !== 'END:VCALENDAR') {
+    throw new Error('Файл не схожий на календар .ics.');
+  }
+  const events = [];
+  const stack = [];
+  let entry = null;
+  for (const line of lines) {
+    const component = /^(BEGIN|END):([A-Z0-9-]+)$/i.exec(line);
+    if (component) {
+      const protocol = component[1].toUpperCase();
+      const value = component[2].toUpperCase();
+      if (protocol === 'BEGIN') {
+        if (value === 'VEVENT' && stack.length === 1 && stack[0] === 'VCALENDAR') entry = {};
+        stack.push(value);
+      } else {
+        if (stack.at(-1) !== value) throw new Error('Некоректна структура календаря.');
+        if (value === 'VEVENT' && stack.length === 2 && entry) {
+          if (entry.date && entry.title && !entry.skip && utcDay(entry.date) >= utcDay(dateText(now))) {
+            if (events.length >= 200) throw new Error('Забагато подій. Вибери менший файл календаря.');
+            events.push({ date: entry.date, title: entry.title });
+          }
+          entry = null;
+        }
+        stack.pop();
+      }
+      continue;
+    }
+    if (!entry || stack.length !== 2 || stack.at(-1) !== 'VEVENT') continue;
+    const m = /^(DTSTART|SUMMARY|RRULE|RDATE|RECURRENCE-ID|STATUS)((?:;[^:]*)?):(.*)$/i.exec(line);
+    if (!m) continue;
+    const [, rawKey, params, value] = m;
+    const key = rawKey.toUpperCase();
+    if (key === 'DTSTART') {
+      if (entry.date !== undefined) entry.skip = true;
+      const match = /^([0-9]{4})([0-9]{2})([0-9]{2})$/.exec(value);
+      entry.date = /^(;VALUE=DATE)?$/i.test(params) && match ? match.slice(1).join('-') : null;
+    } else if (key === 'SUMMARY') {
+      entry.title = unescapeCalendarText(value).trim().slice(0,160);
+    } else if (key !== 'STATUS' || value.toUpperCase() === 'CANCELLED') {
+      entry.skip = true;
+    }
+  }
+  if (stack.length) throw new Error('Некоректна структура календаря.');
+  return events.sort((a,b) => a.date.localeCompare(b.date));
+}
+
 export function prepareCard(name, date, now = new Date()) {
   const clean = typeof name === 'string' ? name.replace(/[\u0000-\u001f\u007f\ufffe\uffff]/g, ' ').trim() : '';
   const day = utcDay(date);
@@ -49,6 +103,37 @@ function mount(doc) {
   if (!form) return;
   const name = byId('name'), date = byId('date'), status = byId('status'), preview = byId('preview');
   const open = byId('open'), download = byId('export'), clear = byId('clear');
+  const calendar = byId('ics'), eventSelect = byId('event'), calendarStatus = byId('ics-status');
+  let choices = [];
+  let calendarRead = 0;
+  calendar.addEventListener('change', async () => {
+    const readId = ++calendarRead;
+    const file = calendar.files[0];
+    choices = [];
+    eventSelect.options.length = 1;
+    eventSelect.disabled = true;
+    calendarStatus.textContent = '';
+    if (!file) return;
+    try {
+      if (file.size > MAX_ICS) throw new Error('Файл календаря завеликий.');
+      const next = readCalendarDays(await file.text());
+      if (readId !== calendarRead) return;
+      choices = next;
+      for (const {title,date} of choices) {
+        const option = doc.createElement('option');
+        option.textContent = `${date} · ${title}`;
+        option.value = String(eventSelect.options.length - 1);
+        eventSelect.append(option);
+      }
+      eventSelect.disabled = !choices.length;
+      calendarStatus.textContent = choices.length ? 'Вибери подію, потім підтвердь ім’я для привітання.' :
+        'Немає майбутніх одноразових подій на весь день.';
+    } catch (e) { if (readId === calendarRead) calendarStatus.textContent = e.message; }
+  });
+  eventSelect.addEventListener('change', () => {
+    const event = choices[eventSelect.value];
+    if (event) date.value = event.date;
+  });
   let record = null;
   let preparedSvg = null;
   let visible = false;

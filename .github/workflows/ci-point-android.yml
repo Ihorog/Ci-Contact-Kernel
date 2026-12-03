@@ -5,6 +5,10 @@ on:
     paths:
       - 'android/ci-point/**'
       - 'tools/local-ai/**'
+      - 'src/server.js'
+      - 'public/ci-widget.html'
+      - 'public/ci-local-card*'
+      - 'vercel.json'
       - 'Cipole (2).png'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
@@ -79,6 +83,7 @@ jobs:
 
       - name: Prepare stable Android signing identity
         id: signing
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           CI_ANDROID_KEYSTORE_B64: ${{ secrets.CI_ANDROID_KEYSTORE_B64 }}
           CI_ANDROID_STORE_PASSWORD: ${{ secrets.CI_ANDROID_STORE_PASSWORD }}
@@ -104,10 +109,21 @@ jobs:
       - name: Lint and build APKs
         env:
           CI_ANDROID_KEYSTORE_FILE: ${{ steps.signing.outputs.keystore }}
-          CI_ANDROID_STORE_PASSWORD: ${{ secrets.CI_ANDROID_STORE_PASSWORD }}
-          CI_ANDROID_KEY_ALIAS: ${{ secrets.CI_ANDROID_KEY_ALIAS }}
-          CI_ANDROID_KEY_PASSWORD: ${{ secrets.CI_ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace
+          CI_ANDROID_STORE_PASSWORD: ${{ steps.signing.outputs.ready == 'true' && secrets.CI_ANDROID_STORE_PASSWORD || '' }}
+          CI_ANDROID_KEY_ALIAS: ${{ steps.signing.outputs.ready == 'true' && secrets.CI_ANDROID_KEY_ALIAS || '' }}
+          CI_ANDROID_KEY_PASSWORD: ${{ steps.signing.outputs.ready == 'true' && secrets.CI_ANDROID_KEY_PASSWORD || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            extra+=(
+              "-PCI_OPERATOR_BASE_URL=http://127.0.0.1:1"
+              "-PCI_OPERATOR_HEALTH_URL=http://127.0.0.1:1/health"
+              "-PCI_CLOUD_SIGNAL_URL=http://127.0.0.1:1/ci/signal"
+            )
+          fi
+          ./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace "${extra[@]}"
         working-directory: android/ci-point
 
       - name: Hash hardened APK

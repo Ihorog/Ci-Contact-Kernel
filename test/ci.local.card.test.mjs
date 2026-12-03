@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {prepareCard, restoreCard, isExpired, cardSvg} from '../public/ci-local-card.mjs';
+import {prepareCard, restoreCard, isExpired, cardSvg, readCalendarDays} from '../public/ci-local-card.mjs';
 const now = new Date(2026,11,3,12);
 test('prepares and restores the same local birthday card', () => {
   const card = prepareCard('  Марія  ', '2026-12-04', now);
@@ -33,4 +33,33 @@ test('Vercel serves only the allowlisted widget routes before the kernel functio
     assert.ok(source.builds.some(entry => entry.src === 'public/' + file && entry.use === '@vercel/static'));
   }
   for (const url of ['/ci/status','/ci/signal','/ci/memory','/ci-widget.html/extra','/ci-local-cardZmjs']) assert.ok(!route.test(url));
+});
+
+test('local calendar import keeps only upcoming one-off all-day events', () => {
+  const ics = [
+    'BEGIN:VCALENDAR','VERSION:2.0',
+    'BEGIN:VEVENT','DTSTART;VALUE=DATE:20261205','SUMMARY:День на',
+    ' родження\\, Марія','BEGIN:VALARM','SUMMARY:ignored','END:VALARM','END:VEVENT',
+    'BEGIN:VEVENT','DTSTART;VALUE=DATE:20261202','SUMMARY:Past','END:VEVENT',
+    'BEGIN:VEVENT','DTSTART:20261205T090000Z','SUMMARY:Timed','END:VEVENT',
+    'BEGIN:VEVENT','DTSTART;VALUE=DATE:20261206','SUMMARY:Repeating','RRULE:FREQ=YEARLY','END:VEVENT',
+    'BEGIN:VEVENT','DTSTART;VALUE=DATE:20261207','SUMMARY:Cancelled','STATUS:CANCELLED','END:VEVENT',
+    'END:VCALENDAR'
+  ].join('\r\n');
+  assert.deepEqual(readCalendarDays(ics, now), [{date:'2026-12-05',title:'День народження, Марія'}]);
+  assert.throws(() => readCalendarDays(ics.replace('END:VALARM','END:VEVENT'),now), /структура/);
+  assert.throws(() => readCalendarDays('x'.repeat(262145),now), /завеликий/);
+});
+
+test('Vercel preview cold-start uses ephemeral memory and exposes status without enabling actions', async () => {
+  const {default: app} = await import('../src/server.js');
+  const {default: request} = await import('supertest');
+  const preview = app.createApp({env:{VERCEL:'1',VERCEL_ENV:'preview'}, fetchImpl:() => {
+    throw new Error('Preview must not call an upstream provider');
+  }, memoryFilePath:'/not-writable-path/ci-preview-test.jsonl'});
+  const status = await request(preview).get('/ci/status').expect(200);
+  assert.deepEqual(status.body,{ok:true,mode:'preview-read-only',storage:'ephemeral'});
+  await request(preview).post('/ci/signal').send({message:'test'}).expect(404);
+  await request(preview).get('/ci/memory').expect(404);
+  await request(preview).get('/mcp/keenetic').expect(404);
 });

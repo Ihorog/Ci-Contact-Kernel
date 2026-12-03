@@ -64,6 +64,8 @@ def main():
         fixture = Path(tmp) / "ci-calendar-proof.ics"
         fixture.write_text("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
                            "DTSTART;VALUE=DATE:20991224\r\nSUMMARY:Preview birthday\r\n"
+                           "END:VEVENT\r\nBEGIN:VEVENT\r\n"
+                           "DTSTART;VALUE=DATE:20991224\r\nSUMMARY:Another birthday\r\n"
                            "END:VEVENT\r\nEND:VCALENDAR\r\n", encoding="utf-8")
         adb("shell", "mkdir", "-p", "/sdcard/Download")
         adb("push", str(fixture), "/sdcard/Download/ci-calendar-proof.ics")
@@ -73,25 +75,41 @@ def main():
         try:
             adb("shell", "am", "start", "-W", "-n", f"{PREVIEW}/{MAIN}")
             find("Сі · Листівка")
+            find("Наступний крок: вибрати подію.")
             click("Вибрати файл .ics")
             open_downloads("ci-calendar-proof.ics")
             click("2099-12-24 · Preview birthday")
+            find("Пропозиція: підготувати до 2099-12-23.*")
+            assert find("Зберегти SVG").get("enabled") == "false"
             click(node=find("android.widget.EditText", field="class"))
             adb("shell", "input", "text", "CiCloud")
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
             click("Підготувати листівку")
             find("Листівка готова локально.")
+            find("Підготовлено. Наступний крок: зберегти SVG.")
             adb("shell", "am", "force-stop", PREVIEW)
             adb("shell", "am", "start", "-W", "-n", f"{PREVIEW}/{MAIN}")
             find("З днем народження, CiCloud!*")
             click("Зберегти SVG")
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            find("Підготовлено. Наступний крок: зберегти SVG.")
+            click("Зберегти SVG")
             click("Save", "SAVE")
             find("SVG збережено.")
+            find("Факт: SVG збережено. Відправлення не виконувалось.")
             svg = Path(tmp) / "proof.svg"
             adb("pull", OUT, str(svg))
             root = ET.parse(svg).getroot()
             content = list(root.itertext())
             assert root.tag.endswith("}svg") and "2099-12-24" in content and "CiCloud" in content
+            adb("shell", "am", "force-stop", PREVIEW)
+            adb("shell", "am", "start", "-W", "-n", f"{PREVIEW}/{MAIN}")
+            find("Факт: SVG збережено. Відправлення не виконувалось.")
+            click("Вибрати файл .ics")
+            open_downloads("ci-calendar-proof.ics")
+            click("2099-12-24 · Another birthday")
+            find("Пропозиція: підготувати до 2099-12-23.*")
+            assert find("Зберегти SVG").get("enabled") == "false"
             click("Видалити локальну листівку")
             find("Поки немає готової листівки.")
             adb("shell", "am", "force-stop", PREVIEW)
@@ -100,7 +118,7 @@ def main():
         finally:
             adb("shell", "svc", "wifi", "enable")
             adb("shell", "svc", "data", "enable")
-    print("CI_ANDROID_CALENDAR_PREVIEW=PASS: coexistence, system .ics picker, offline restart, parsed SVG, deletion")
+    print("CI_ANDROID_CALENDAR_PREVIEW=PASS: coexistence, .ics projection, cancelled export, persisted fact, date collision isolation, parsed SVG, deletion")
 
 
 if __name__ == "__main__":

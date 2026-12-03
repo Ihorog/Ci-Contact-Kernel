@@ -19,6 +19,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.UUID;
 
 public final class CiCalendarCardActivity extends Activity {
     private static final int OPEN_CALENDAR = 301;
@@ -27,9 +28,12 @@ public final class CiCalendarCardActivity extends Activity {
     private EditText name;
     private TextView status;
     private TextView preview;
+    private TextView context;
     private Button export;
     private SharedPreferences store;
     private LocalDate selectedDay;
+    private String selectedId;
+    private String pendingExportId;
     private String preparedSvg;
 
     @Override protected void onCreate(Bundle state) {
@@ -58,14 +62,20 @@ public final class CiCalendarCardActivity extends Activity {
         status = new TextView(this);
         status.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
         body.addView(status);
+        context = new TextView(this);
+        context.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(context);
         preview = new TextView(this);
         preview.setTextSize(19);
         body.addView(preview);
         export = button(body, "Зберегти SVG", this::saveSvg);
         button(body, "Видалити локальну листівку", this::clear);
         setContentView(scroll);
-        if (state != null && state.containsKey("selectedDay")) {
-            selectedDay = LocalDate.parse(state.getString("selectedDay"));
+        if (state != null) pendingExportId = state.getString("pendingExportId");
+        String savedDay = store.getString("selectedDay", store.getString("day", ""));
+        if (!savedDay.isEmpty()) {
+            selectedDay = LocalDate.parse(savedDay);
+            selectedId = store.getString("selectedId", "legacy");
         }
         restore();
     }
@@ -81,7 +91,7 @@ public final class CiCalendarCardActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        if (selectedDay != null) state.putString("selectedDay", selectedDay.toString());
+        if (pendingExportId != null) state.putString("pendingExportId", pendingExportId);
     }
 
     private void openCalendar() {
@@ -98,12 +108,18 @@ public final class CiCalendarCardActivity extends Activity {
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("image/svg+xml");
         save.putExtra(Intent.EXTRA_TITLE, "ci-birthday-card.svg");
         save.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DOWNLOADS);
+        pendingExportId = selectedId;
         try { startActivityForResult(save, SAVE_SVG); }
-        catch (android.content.ActivityNotFoundException e) { status.setText("Системне збереження файлів недоступне."); }
+        catch (android.content.ActivityNotFoundException e) {
+            pendingExportId = null;
+            status.setText("Системне збереження файлів недоступне.");
+        }
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        String exportContext = pendingExportId;
+        if (request == SAVE_SVG) pendingExportId = null;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (!"content".equals(uri.getScheme())) {
@@ -121,7 +137,7 @@ public final class CiCalendarCardActivity extends Activity {
                             ? "Немає доступу до вибраного файла." : e.getMessage()));
                 }
             }, "Ci-local-calendar").start();
-        } else if (request == SAVE_SVG && preparedSvg != null) {
+        } else if (request == SAVE_SVG && preparedSvg != null && selectedId.equals(exportContext)) {
             try (OutputStream stream = getContentResolver().openOutputStream(uri, "wt")) {
                 if (stream == null) throw new IOException();
                 stream.write(preparedSvg.getBytes(StandardCharsets.UTF_8));
@@ -129,7 +145,9 @@ public final class CiCalendarCardActivity extends Activity {
                 status.setText("Не вдалося зберегти SVG.");
                 return;
             }
-            status.setText("SVG збережено.");
+            boolean recorded = store.edit().putLong("exportedAt", System.currentTimeMillis()).commit();
+            updateContext();
+            status.setText(recorded ? "SVG збережено." : "SVG збережено. Не вдалося записати цей факт у Ci.");
         }
     }
 
@@ -144,7 +162,16 @@ public final class CiCalendarCardActivity extends Activity {
         }
         new AlertDialog.Builder(this).setTitle("Вибери подію")
                 .setItems(labels, (dialog, index) -> {
-                    selectedDay = events.get(index).day;
+                    LocalDate day = events.get(index).day;
+                    String id = UUID.randomUUID().toString();
+                    if (!store.edit().putString("selectedDay", day.toString()).putString("selectedId", id).commit()) {
+                        status.setText("Не вдалося зберегти вибір події.");
+                        return;
+                    }
+                    selectedDay = day;
+                    selectedId = id;
+                    name.setText("");
+                    restore();
                     status.setText("Дата події: " + selectedDay + ". Підтвердь ім’я для привітання.");
                 }).setNegativeButton("Скасувати", null).show();
     }
@@ -155,7 +182,8 @@ public final class CiCalendarCardActivity extends Activity {
             status.setText("Спершу вибери майбутню подію з файла .ics.");
         } else if (recipient.isEmpty()) {
             status.setText("Введи ім’я для привітання.");
-        } else if (store.edit().putString("name", recipient).putString("day", selectedDay.toString()).commit()) {
+        } else if (store.edit().putString("name", recipient).putString("day", selectedDay.toString())
+                .putString("preparedId", selectedId).remove("exportedAt").commit()) {
             restore();
         } else {
             status.setText("Не вдалося зберегти локальну листівку.");
@@ -166,7 +194,8 @@ public final class CiCalendarCardActivity extends Activity {
         preparedSvg = null;
         String recipient = store.getString("name", "");
         String day = store.getString("day", "");
-        if (!recipient.isEmpty() && !day.isEmpty()) {
+        if (!recipient.isEmpty() && !day.isEmpty() && selectedId != null
+                && selectedId.equals(store.getString("preparedId", "legacy"))) {
             LocalDate date = LocalDate.parse(day);
             if (!LocalDate.now().isAfter(date.plusDays(7))) {
                 preparedSvg = CiCalendarCard.svg(recipient, date);
@@ -176,6 +205,12 @@ public final class CiCalendarCardActivity extends Activity {
         export.setEnabled(preparedSvg != null);
         if (preparedSvg == null) preview.setText("");
         status.setText(preparedSvg == null ? "Поки немає готової листівки." : "Листівка готова локально.");
+        updateContext();
+    }
+
+    private void updateContext() {
+        boolean exported = preparedSvg != null && store.getLong("exportedAt", 0L) > 0L;
+        context.setText(CiCalendarContext.derive(LocalDate.now(), selectedDay, preparedSvg != null, exported).description());
     }
 
     private void clear() {
@@ -185,6 +220,7 @@ public final class CiCalendarCardActivity extends Activity {
         }
         name.setText("");
         selectedDay = null;
+        selectedId = null;
         restore();
     }
 }

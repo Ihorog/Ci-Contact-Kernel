@@ -21,3 +21,16 @@ test('encodes names as inert SVG text and stops offering expired cards', () => {
   assert.equal(isExpired(card,new Date(2026,11,11,12)),false);
   assert.equal(isExpired(card,new Date(2026,11,12,12)),true);
 });
+
+test('Vercel serves only the allowlisted widget routes before the kernel function', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const source = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+  const paths = ['ci-widget.html','ci-local-card.mjs','ci-local-card-sw.js','ci-mark-dark.png'];
+  const route = new RegExp('^' + source.routes[0].src);
+  assert.equal(source.routes[0].dest, '/public/$1');
+  for (const file of paths) {
+    assert.ok(route.test('/' + file));
+    assert.ok(source.builds.some(entry => entry.src === 'public/' + file && entry.use === '@vercel/static'));
+  }
+  for (const url of ['/ci/status','/ci/signal','/ci/memory','/ci-widget.html/extra','/ci-local-cardZmjs']) assert.ok(!route.test(url));
+});

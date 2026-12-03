@@ -75,7 +75,7 @@
     <section class="card"><h2>Permission State</h2><pre id="permission"></pre></section>
     <section class="card"><h2>Execution Center</h2><pre id="center"></pre></section>
     <section class="card"><h2>Verification</h2><pre id="verification"></pre></section>
-    <section class="card full"><h2>Memory Log (GET /ci/memory)</h2><pre id="memory"></pre></section>
+    <section class="card full"><details id="memory-panel"><summary>Memory Log (GET /ci/memory)</summary><pre id="memory"></pre></details></section>
   </div>
 
   <script type="module" src="/ci-local-card.mjs"></script>
@@ -175,7 +175,9 @@
       }
     });
 
-    loadMemory();
+    $('memory-panel').addEventListener('toggle', () => {
+      if ($('memory-panel').open) loadMemory();
+    });
   </script>
 </body>
 </html>

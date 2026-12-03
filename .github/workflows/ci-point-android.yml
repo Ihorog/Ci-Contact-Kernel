@@ -12,6 +12,7 @@ on:
       - 'Cipole (2).png'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
+      - '.github/scripts/ci-calendar-preview-smoke.py'
   push:
     branches: [main]
     paths:
@@ -129,6 +130,18 @@ jobs:
       - name: Hash hardened APK
         run: sha256sum android/ci-point/app/build/outputs/apk/release/app-release.apk
 
+      - name: Build isolated Ci Preview APK
+        if: github.event_name == 'pull_request'
+        shell: bash
+        working-directory: android/ci-point
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/ci-point-baseline.apk"
+          ./gradlew :app:assembleRelease -PCI_CALENDAR_PREVIEW=true --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/ci-point-preview.apk"
+          cp "$RUNNER_TEMP/ci-point-baseline.apk" app/build/outputs/apk/release/app-release.apk
+          sha256sum "$RUNNER_TEMP/ci-point-preview.apk"
+
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -150,6 +163,14 @@ jobs:
         with:
           name: ci-point-release-apk
           path: android/ci-point/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload isolated calendar preview APK
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-point-calendar-preview-apk
+          path: ${{ runner.temp }}/ci-point-preview.apk
           if-no-files-found: error
 
   deliver:

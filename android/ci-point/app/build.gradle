@@ -2,6 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
+def ciCalendarPreview = project.findProperty('CI_CALENDAR_PREVIEW') == 'true'
+
+
 def ciOperatorBaseUrl =
         project.findProperty('CI_OPERATOR_BASE_URL') ?: 'http://192.168.1.54:8791'
 def ciOperatorHealthUrl =
@@ -38,12 +41,13 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'ua.cimeika.ci'
+        applicationId (ciCalendarPreview ? 'ua.cimeika.ci.preview' : 'ua.cimeika.ci')
         minSdk 26
         targetSdk 33
         versionCode 15
         versionName '0.7.1'
 
+        buildConfigField 'boolean', 'CI_CALENDAR_PREVIEW', ciCalendarPreview.toString()
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',
                 quoteBuildConfig(ciOperatorBaseUrl)
         buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL',
@@ -52,12 +56,16 @@ android {
                 quoteBuildConfig(ciCloudSignalUrl)
     }
 
+    if (ciCalendarPreview) {
+        sourceSets.main.manifest.srcFile 'src/preview/AndroidManifest.xml'
+    }
+
     buildFeatures {
         buildConfig true
     }
 
     signingConfigs {
-        if (ciStableSigningReady) {
+        if (ciStableSigningReady && !ciCalendarPreview) {
             ciRelease {
                 storeFile file(ciReleaseStoreFile)
                 storePassword ciReleaseStorePassword
@@ -75,14 +83,14 @@ android {
             debuggable false
             minifyEnabled false
 
-            if (ciStableSigningReady) {
+            if (ciStableSigningReady && !ciCalendarPreview) {
                 signingConfig signingConfigs.ciRelease
             } else {
                 signingConfig signingConfigs.debug
             }
 
             buildConfigField 'boolean', 'CI_STABLE_SIGNING',
-                    ciStableSigningReady.toString()
+                    (ciStableSigningReady && !ciCalendarPreview).toString()
         }
     }
 

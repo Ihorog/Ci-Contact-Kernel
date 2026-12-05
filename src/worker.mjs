@@ -77,7 +77,7 @@ const SENSITIVE_CENTERS = new Set(["ai", "service", "repo", "device", "human"]);
 
 function apiHeaders(extra = {}) {
   return {
-    "access-control-allow-headers": "content-type",
+    "access-control-allow-headers": "content-type, idempotency-key",
     "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-origin": "*",
     "cache-control": "no-store",
@@ -184,12 +184,47 @@ function permissionFor(classification, payload) {
 }
 
 function cacheTask(task) {
-  tasks.set(task.id, task);
-  if (tasks.size <= MAX_TASKS) return;
+  const safeTask = redactCredentialFields(task);
+  tasks.set(safeTask.id, safeTask);
+  if (tasks.size <= MAX_TASKS) return safeTask;
   const oldest = [...tasks.values()]
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .slice(0, tasks.size - MAX_TASKS);
   for (const item of oldest) tasks.delete(item.id);
+  return safeTask;
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const CREDENTIAL_FIELD_NAME = /(?:password|passwd|passphrase|passcode|secret|token|credential|authorization|cookie|bearer|privatekey|apikey|accesskey|authtoken|authkey|sessionkey|refreshkey|clientkey|consumerkey|servicekey|serviceaccountkey|subscriptionkey|sharedkey|accountkey|signingkey|encryptionkey|sshkey|jwt)/i;
+
+function isCredentialField(key) {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return normalized === "auth" || normalized === "key" || CREDENTIAL_FIELD_NAME.test(normalized);
+}
+
+function redactCredentialFields(value, depth = 0) {
+  if (depth > 64) return "[REDACTED:DEPTH_LIMIT]";
+  if (Array.isArray(value)) {
+    return value.map((item) => redactCredentialFields(item, depth + 1));
+  }
+  if (!value || typeof value !== "object") return value;
+
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    key,
+    isCredentialField(key) ? "[REDACTED]" : redactCredentialFields(item, depth + 1),
+  ]));
+}
+
+async function sha256(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function kvBinding(env) {
@@ -197,6 +232,28 @@ function kvBinding(env) {
   return binding && typeof binding.get === "function" && typeof binding.put === "function"
     ? binding
     : null;
+}
+
+function operationStoreBinding(env) {
+  const binding = env?.CI_OPERATION_STORE;
+  return binding
+    && typeof binding.idFromName === "function"
+    && typeof binding.get === "function"
+    ? binding
+    : null;
+}
+
+function operationStoreStub(env) {
+  const binding = operationStoreBinding(env);
+  return binding ? binding.get(binding.idFromName("ci-operation-ledger")) : null;
+}
+
+function storageUnavailable(message, cause) {
+  const error = new Error(message);
+  error.status = 503;
+  error.code = "OPERATION_STORAGE_UNAVAILABLE";
+  if (cause) error.cause = cause;
+  return error;
 }
 
 function vodyanyiStore(env) {
@@ -300,17 +357,21 @@ async function readIndex(kv) {
 }
 
 async function persistTask(task, env) {
-  cacheTask(task);
+  const safeTask = redactCredentialFields(task);
   const kv = kvBinding(env);
-  if (!kv) return false;
+  if (!kv) {
+    cacheTask(safeTask);
+    return false;
+  }
 
   try {
-    await kv.put(`${TASK_KEY_PREFIX}${task.id}`, JSON.stringify(task), {
+    await kv.put(`${TASK_KEY_PREFIX}${safeTask.id}`, JSON.stringify(safeTask), {
       expirationTtl: TASK_TTL_SECONDS,
     });
     const current = await readIndex(kv);
-    const next = [task.id, ...current.filter((id) => id !== task.id)].slice(0, MAX_TASKS);
+    const next = [safeTask.id, ...current.filter((id) => id !== safeTask.id)].slice(0, MAX_TASKS);
     await kv.put(TASK_INDEX_KEY, JSON.stringify(next));
+    cacheTask(safeTask);
     return true;
   } catch (error) {
     console.warn("Ci task persistence failed", error instanceof Error ? error.message : String(error));
@@ -322,16 +383,49 @@ async function loadTask(id, env) {
   const cached = tasks.get(id);
   if (cached) return cached;
 
+  const operationStore = operationStoreStub(env);
+  if (operationStore) {
+    try {
+      const response = await operationStore.fetch(
+        new Request(`https://ci-operation-store/operations/${encodeURIComponent(id)}`),
+      );
+      if (response.status === 200) {
+        const { task } = await response.json();
+        if (task && typeof task === "object") {
+          return cacheTask(task);
+        }
+        throw new Error("Operation store returned an invalid task.");
+      }
+      if (response.status !== 404) {
+        throw new Error(`Operation store returned HTTP ${response.status}.`);
+      }
+    } catch (error) {
+      console.warn("Ci operation read failed", error instanceof Error ? error.message : String(error));
+      throw storageUnavailable("Operation storage is unavailable.", error);
+    }
+  }
+
   const kv = kvBinding(env);
   if (!kv) return null;
   try {
     const task = await kv.get(`${TASK_KEY_PREFIX}${id}`, { type: "json" });
     if (task && typeof task === "object") {
-      cacheTask(task);
-      return task;
+      const restored = {
+        ...task,
+        operationId: task.operationId || task.operation_id || task.id,
+        operation_id: task.operation_id || task.operationId || task.id,
+      };
+      const safeTask = cacheTask(restored);
+      if (JSON.stringify(safeTask) !== JSON.stringify(task)) {
+        await kv.put(`${TASK_KEY_PREFIX}${id}`, JSON.stringify(safeTask), {
+          expirationTtl: TASK_TTL_SECONDS,
+        });
+      }
+      return safeTask;
     }
   } catch (error) {
     console.warn("Ci task read failed", error instanceof Error ? error.message : String(error));
+    throw storageUnavailable("Operation storage is unavailable.", error);
   }
   return null;
 }
@@ -339,6 +433,29 @@ async function loadTask(id, env) {
 async function recentTasks(env, limit = 50) {
   const bounded = Math.min(Math.max(1, Number(limit) || 50), MAX_TASKS);
   const byId = new Map([...tasks.values()].map((task) => [task.id, task]));
+  const operationStore = operationStoreStub(env);
+  if (operationStore) {
+    try {
+      const response = await operationStore.fetch(
+        new Request(`https://ci-operation-store/operations?limit=${bounded}`),
+      );
+      if (!response.ok) throw new Error(`Operation store returned HTTP ${response.status}.`);
+      const body = await response.json();
+      for (const task of body.tasks || []) {
+        if (task && typeof task === "object") {
+          const safeTask = cacheTask(task);
+          byId.set(safeTask.id, safeTask);
+        }
+      }
+      return [...byId.values()]
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, bounded);
+    } catch (error) {
+      console.warn("Ci operation index read failed", error instanceof Error ? error.message : String(error));
+      throw storageUnavailable("Operation storage is unavailable.", error);
+    }
+  }
+
   const kv = kvBinding(env);
 
   if (kv) {
@@ -348,6 +465,7 @@ async function recentTasks(env, limit = 50) {
       for (const task of remote.filter(Boolean)) byId.set(task.id, task);
     } catch (error) {
       console.warn("Ci task index read failed", error instanceof Error ? error.message : String(error));
+      throw storageUnavailable("Operation storage is unavailable.", error);
     }
   }
 
@@ -356,7 +474,7 @@ async function recentTasks(env, limit = 50) {
     .slice(0, bounded);
 }
 
-function execute(payload, source) {
+function execute(payload, source, operation = {}) {
   const timestamp = new Date().toISOString();
   const classification = classify(payload);
   const route = ROUTES[classification] || ROUTES.unknown;
@@ -390,8 +508,20 @@ function execute(payload, source) {
     nextSuggestedAction = "Send the next signal.";
   }
 
+  const id = operation.operationId || crypto.randomUUID();
+  const evidence = {
+    id: `evidence-${id}`,
+    operation_id: id,
+    recorded_at: timestamp,
+    result,
+    verification,
+  };
+
   return {
-    id: crypto.randomUUID(),
+    id,
+    operationId: id,
+    operation_id: id,
+    idempotencyRequestHash: operation.requestHash || null,
     createdAt: timestamp,
     updatedAt: timestamp,
     source: payload.source || source,
@@ -412,6 +542,7 @@ function execute(payload, source) {
     payload,
     result,
     verification,
+    evidence,
     completionPolicy: payload.completionPolicy || "all_verifiers",
     requiredVerifiers: payload.requiredVerifiers || ["result_outcome"],
     verificationResults: completed
@@ -430,10 +561,154 @@ function execute(payload, source) {
   };
 }
 
+export class CiOperationStore {
+  constructor(ctx) {
+    this.ctx = ctx;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+
+    if (request.method === "POST" && url.pathname === "/operations") {
+      const input = await readJson(request);
+      if (
+        typeof input.operationId !== "string"
+        || !input.operationId
+        || !input.payload
+        || typeof input.payload !== "object"
+        || Array.isArray(input.payload)
+        || typeof input.source !== "string"
+        || (input.requestHash !== null && typeof input.requestHash !== "string")
+      ) {
+        return json({ error: "Invalid operation reservation." }, 400);
+      }
+
+      const result = await this.ctx.storage.transaction(async (transaction) => {
+        const key = `operation:${input.operationId}`;
+        const existing = await transaction.get(key);
+        const requestHash = input.requestHash || null;
+        if (existing) {
+          if (existing.requestHash !== requestHash) {
+            return { status: 409, body: { error: "Idempotency-Key was already used with a different request." } };
+          }
+          const safeTask = redactCredentialFields(existing.task);
+          if (JSON.stringify(safeTask) !== JSON.stringify(existing.task)) {
+            await transaction.put(key, { ...existing, task: safeTask });
+          }
+          return { status: 200, body: { task: safeTask } };
+        }
+
+        const safePayload = redactCredentialFields(input.payload);
+        const task = execute(safePayload, input.source, {
+          operationId: input.operationId,
+          requestHash,
+        });
+        const operation = { requestHash, task };
+        const index = await transaction.get("operations:index") || [];
+        await transaction.put(key, operation);
+        await transaction.put(
+          "operations:index",
+          [input.operationId, ...index.filter((id) => id !== input.operationId)].slice(0, MAX_TASKS),
+        );
+        return { status: 201, body: { task } };
+      });
+      return json(result.body, result.status);
+    }
+
+    if (request.method === "GET" && url.pathname === "/operations") {
+      const limit = Math.min(Math.max(1, Number(url.searchParams.get("limit")) || 50), MAX_TASKS);
+      const result = await this.ctx.storage.transaction(async (transaction) => {
+        const index = await transaction.get("operations:index") || [];
+        const records = await Promise.all(index.slice(0, limit).map((id) => transaction.get(`operation:${id}`)));
+        const safeTasks = [];
+        for (const record of records.filter(Boolean)) {
+          const safeTask = redactCredentialFields(record.task);
+          if (JSON.stringify(safeTask) !== JSON.stringify(record.task)) {
+            await transaction.put(`operation:${record.task.id}`, { ...record, task: safeTask });
+          }
+          safeTasks.push(safeTask);
+        }
+        return safeTasks;
+      });
+      result.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return json({ tasks: result });
+    }
+
+    const match = url.pathname.match(/^\/operations\/([^/]+)$/);
+    if (request.method === "GET" && match) {
+      const operationId = decodeURIComponent(match[1]);
+      const task = await this.ctx.storage.transaction(async (transaction) => {
+        const key = `operation:${operationId}`;
+        const record = await transaction.get(key);
+        if (!record) return null;
+        const safeTask = redactCredentialFields(record.task);
+        if (JSON.stringify(safeTask) !== JSON.stringify(record.task)) {
+          await transaction.put(key, { ...record, task: safeTask });
+        }
+        return safeTask;
+      });
+      return task
+        ? json({ task })
+        : json({ error: "Operation not found." }, 404);
+    }
+
+    return json({ error: "Operation store route not found." }, 404);
+  }
+}
+
+async function createOperation(payload, source, request, env) {
+  const idempotencyKey = request.headers.get("idempotency-key");
+  if (idempotencyKey !== null && (!idempotencyKey.trim() || idempotencyKey.length > 255)) {
+    return { error: "Idempotency-Key must contain 1 to 255 non-blank characters.", status: 400 };
+  }
+
+  const safePayload = redactCredentialFields(payload);
+  const operationId = idempotencyKey
+    ? `op-${(await sha256(idempotencyKey)).slice(0, 32)}`
+    : crypto.randomUUID();
+  const requestHash = idempotencyKey
+    ? await sha256(canonicalJson({ source, payload: safePayload }))
+    : null;
+  const operationStore = operationStoreStub(env);
+
+  if (operationStore) {
+    try {
+      const response = await operationStore.fetch(new Request("https://ci-operation-store/operations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ operationId, requestHash, source, payload: safePayload }),
+      }));
+      const body = await response.json();
+      if (!response.ok) return { error: body.error || "Operation storage is unavailable.", status: response.status };
+      if (!body.task || body.task.id !== operationId) {
+        throw new Error("Operation store returned an invalid reservation result.");
+      }
+      return { task: cacheTask(body.task) };
+    } catch (error) {
+      console.warn("Ci operation write failed", error instanceof Error ? error.message : String(error));
+      return { error: "Operation storage is unavailable.", status: 503 };
+    }
+  }
+
+  if (idempotencyKey) {
+    return { error: "Atomic idempotency storage is unavailable.", status: 503 };
+  }
+
+  const task = execute(safePayload, source, { operationId, requestHash });
+  const durable = Boolean(kvBinding(env));
+  const persisted = await persistTask(task, env);
+  if (durable && !persisted) {
+    return { error: "Operation could not be persisted.", status: 503 };
+  }
+  return { task };
+}
+
 function memoryRecord(task) {
   return {
     timestamp: task.updatedAt,
     taskId: task.id,
+    operation_id: task.operation_id || task.id,
+    evidence: task.evidence,
     signal: task.payload,
     classification: task.classification,
     node: task.targetNode,
@@ -471,8 +746,20 @@ async function handleApi(request, env) {
   if (pathname === "/ci/status") {
     if (request.method !== "GET") return methodNotAllowed("GET, OPTIONS");
     const kv = kvBinding(env);
+    const operationStore = operationStoreStub(env);
     let taskCount = tasks.size;
-    if (kv) {
+    if (operationStore) {
+      try {
+        const response = await operationStore.fetch(
+          new Request(`https://ci-operation-store/operations?limit=${MAX_TASKS}`),
+        );
+        if (response.ok) {
+          taskCount = Math.max(taskCount, (await response.json()).tasks.length);
+        }
+      } catch {
+        // Keep health available when optional task-count storage is unavailable.
+      }
+    } else if (kv) {
       try {
         taskCount = Math.max(taskCount, (await readIndex(kv)).length);
       } catch {
@@ -486,8 +773,8 @@ async function handleApi(request, env) {
       queueDepth: 0,
       activeTaskId: null,
       taskCount,
-      storage: kv ? "cloudflare-kv" : "isolate-memory",
-      durableStorage: Boolean(kv),
+      storage: operationStore ? "durable-object" : kv ? "cloudflare-kv" : "isolate-memory",
+      durableStorage: Boolean(operationStore || kv),
       knownModules: ["classifier", "router", "permission-gate", "verification", "vodyanyi", "keenetic-mcp"],
       timestamp: new Date().toISOString(),
     });
@@ -523,9 +810,9 @@ async function handleApi(request, env) {
       : pathname === "/ci/task"
         ? { ...payload, type: payload.type || "task" }
         : { ...payload, type: payload.type || "signal" };
-    const task = execute(normalized, source);
-    await persistTask(task, env);
-    return json({ task }, pathname === "/ci/task" ? 201 : 202);
+    const operation = await createOperation(normalized, source, request, env);
+    if (operation.error) return json({ error: operation.error }, operation.status);
+    return json({ task: operation.task }, pathname === "/ci/task" ? 201 : 202);
   }
 
   if (pathname === "/ci/tasks") {
@@ -566,9 +853,9 @@ async function handleApi(request, env) {
     if (request.method !== "POST") return methodNotAllowed("POST, OPTIONS");
     const payload = await readJson(request);
     const context = detectContext(payload);
-    const task = execute({ ...payload, type: "webhook", context }, "ciopen.webhook");
-    await persistTask(task, env);
-    return json({ context, task }, 202);
+    const operation = await createOperation({ ...payload, type: "webhook", context }, "ciopen.webhook", request, env);
+    if (operation.error) return json({ error: operation.error }, operation.status);
+    return json({ context, task: operation.task }, 202);
   }
 
   return json({ error: "Ci API route not found" }, 404);
@@ -612,9 +899,14 @@ export default {
         return await handleApi(request, env);
       } catch (error) {
         const status = Number(error?.status) || 500;
-        const message = status >= 500 ? "Internal Worker error" : error.message;
+        const storageError = error?.code === "OPERATION_STORAGE_UNAVAILABLE";
+        const message = storageError ? "Operation storage is unavailable."
+          : status >= 500 ? "Internal Worker error" : error.message;
         if (status >= 500) console.error("Ci Worker request failed", error);
-        return json({ error: message }, status);
+        return json({
+          error: message,
+          ...(storageError ? { code: "operation_storage_unavailable" } : {}),
+        }, status);
       }
     }
 

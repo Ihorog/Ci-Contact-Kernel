@@ -1,4 +1,4 @@
-import baseWorker, { VodyanyiState } from './worker.mjs';
+import baseWorker, { CiOperationStore, VodyanyiState } from './worker.mjs';
 import ciMcpCore from './ciMcpCore.js';
 import { handleCiLink } from './ciLink.mjs';
 
@@ -7,7 +7,7 @@ const {
   validateOrigin,
 } = ciMcpCore;
 
-export { VodyanyiState };
+export { CiOperationStore, VodyanyiState };
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('origin') || '';
@@ -15,7 +15,7 @@ function corsHeaders(request, env) {
   return {
     'access-control-allow-origin': origin && allowed.ok ? origin : '*',
     'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-    'access-control-allow-headers': 'authorization, content-type, accept, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name',
+    'access-control-allow-headers': 'authorization, content-type, idempotency-key, accept, mcp-protocol-version, mcp-session-id, mcp-method, mcp-name',
     'access-control-expose-headers': 'mcp-session-id',
     'cache-control': 'no-store',
     'content-type': 'application/json; charset=utf-8',

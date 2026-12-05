@@ -26,6 +26,10 @@
       {
         "name": "VODYANYI_STATE",
         "class_name": "VodyanyiState"
+      },
+      {
+        "name": "CI_OPERATION_STORE",
+        "class_name": "CiOperationStore"
       }
     ]
   },
@@ -33,6 +37,10 @@
     {
       "tag": "vodyanyi-v1",
       "new_sqlite_classes": ["VodyanyiState"]
+    },
+    {
+      "tag": "ci-operation-store-v1",
+      "new_sqlite_classes": ["CiOperationStore"]
     }
   ],
   "observability": {

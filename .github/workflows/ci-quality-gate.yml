@@ -1,0 +1,30 @@
+name: Ci Control Contract
+
+on:
+  pull_request:
+    paths:
+      - '.github/copilot-instructions.md'
+      - '.github/agents/**'
+      - '.github/instructions/**'
+      - 'AGENTS.md'
+      - 'ci/control/**'
+      - 'scripts/ci_validate.py'
+      - '.github/workflows/ci-quality-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Ci Copilot contour
+        run: python3 scripts/ci_validate.py
+
+      - name: Node regression smoke
+        run: |
+          npm ci
+          npm test

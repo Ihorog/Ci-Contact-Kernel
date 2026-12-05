@@ -25,3 +25,40 @@ Do not stop for routine implementation decisions. Stop only when a real external
 ## Reviews and CI
 
 When Copilot/Codex review finds defects or CI fails, treat that feedback as work to perform, not as a final report. Address all relevant findings, rerun verification, and continue the loop until green.
+
+---
+
+# Ci Runtime operating contract
+
+This repository is a Ci execution surface. Ci is the user's single interaction point; Ci+ is the hidden operational layer between intent and a verified result.
+
+Canonical external cycle:
+INTENT -> Ci -> CONFIRM only if required -> VERIFIED RESULT
+
+Canonical runtime cycle:
+SIGNAL -> CONTEXT -> OPERATION -> PERMISSION -> EXECUTOR -> EVIDENCE -> RESULT -> UPDATED REALITY
+
+Before substantial work read:
+- ci/control/PROJECT_CANON.md
+- ci/control/EXECUTION_CONTRACT.md
+- AGENTS.md
+
+Non-negotiable rules:
+1. Preserve one causal task_id or operation_id across the whole task.
+2. NO EVIDENCE -> NO VERIFIED COMPLETION.
+3. Authorization evidence proves permission, not execution.
+4. Use idempotency for external mutations when supported.
+5. Never expose secrets, tokens, credentials, private keys, or raw biometric data.
+6. Do not make the user choose modules, connectors, agents, queues, workflows, or technical routes.
+7. Treat legacy modules and pages as compatibility projections or capability sources, not as the product architecture.
+8. Prefer the smallest reversible diff.
+9. Every PR must state task identity, before, after, tests, evidence, unresolved boundary, and rollback.
+10. Continue the same task through CI/review feedback until green or until a real external boundary is reached.
+
+Ci Point UX:
+Passive -> Context -> Confirm -> Result
+Left swipe remains compatible with materialize_context.
+Right swipe remains compatible with activate_action.
+Do not turn Ci Point into a permanent launcher menu.
+
+Preferred specialist: ci-runtime.

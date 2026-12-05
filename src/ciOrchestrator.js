@@ -56,6 +56,7 @@ class CiOrchestrator {
       : path.resolve(process.cwd(), 'data/ci-memory.jsonl');
     this.memoryStore = new MemoryStore(options.memoryFilePath || runtimeMemoryPath);
     this.checkpointStore = new CheckpointStore();
+    this.idempotency = new Map();
     this.permissions = {
       localWrite: false,
       repoWrite: false,
@@ -65,10 +66,53 @@ class CiOrchestrator {
     };
     this.worker = null;
 
+    this.rehydrateTasksFromMemory();
+
     ciHub.registerModule('orchestrator', {
       createTask: this.createTask.bind(this),
       runTask: this.runTaskNow.bind(this)
     });
+  }
+
+  idempotencyKeyForInput(input = {}) {
+    const value = input.idempotencyKey || input.signalId || null;
+    return value === null || value === undefined || value === '' ? null : String(value);
+  }
+
+  snapshotTask(task) {
+    return JSON.parse(JSON.stringify(task));
+  }
+
+  rehydrateTasksFromMemory() {
+    const latest = new Map();
+    for (const record of this.memoryStore.all()) {
+      if (record && record.taskId && record.taskSnapshot && record.taskSnapshot.id) {
+        latest.set(record.taskId, record.taskSnapshot);
+      }
+    }
+
+    for (const snapshot of latest.values()) {
+      const task = this.snapshotTask(snapshot);
+      this.tasks.set(task.id, task);
+
+      const key = task.idempotencyKey || this.idempotencyKeyForInput(task.payload || {});
+      if (key) this.idempotency.set(String(key), task.id);
+
+      // Never blindly replay an action that may have crossed an external side-effect
+      // boundary before the process stopped. Terminal tasks remain terminal; ambiguous
+      // in-flight tasks remain inspectable and require an explicit recovery decision.
+      if ([TASK_STATUS.RUNNING, TASK_STATUS.VERIFYING].includes(task.status)) {
+        task.status = TASK_STATUS.UNKNOWN;
+        task.error = task.error || 'Process restarted while execution state was ambiguous.';
+        task.nextSuggestedAction = 'Verify external state before retrying this operation.';
+      }
+    }
+
+    this.pruneTasksIfNeeded();
+  }
+
+  async flushPersistence() {
+    await this.memoryStore.flush();
   }
 
   startWorker(intervalMs = 500) {
@@ -115,13 +159,21 @@ class CiOrchestrator {
       checkpointId: task.checkpointId,
       approvalState: task.approvalState,
       error: task.error,
-      nextSuggestedAction: task.nextSuggestedAction
+      nextSuggestedAction: task.nextSuggestedAction,
+      taskSnapshot: this.snapshotTask(task)
     });
 
     ciHub.emit('task.status.changed', { taskId: task.id, from: prev, to: nextStatus, task });
   }
 
   createTask(input = {}, source = 'api', shouldQueue = true) {
+    const idempotencyKey = this.idempotencyKeyForInput(input);
+    if (idempotencyKey) {
+      const existingId = this.idempotency.get(idempotencyKey);
+      const existing = existingId ? this.tasks.get(existingId) : null;
+      if (existing) return existing;
+    }
+
     const timestamp = now();
     const contract = buildDefaultContract({
       completionPolicy: input.completionPolicy,
@@ -137,6 +189,7 @@ class CiOrchestrator {
       updatedAt: timestamp,
       source,
       signalId: input.signalId || null,
+      idempotencyKey,
       type: input.type || 'signal',
       priority: input.priority || 'normal',
       status: TASK_STATUS.CREATED,
@@ -173,6 +226,7 @@ class CiOrchestrator {
     };
 
     this.tasks.set(task.id, task);
+    if (idempotencyKey) this.idempotency.set(idempotencyKey, task.id);
     this.pruneTasksIfNeeded();
 
     task.classification = classifySignal(input);

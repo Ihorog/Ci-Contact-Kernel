@@ -47,6 +47,7 @@ function taskSummary(task) {
     id: task.id,
     source: task.source,
     signalId: task.signalId,
+    idempotencyKey: task.idempotencyKey,
     type: task.type,
     priority: task.priority,
     status: task.status,
@@ -151,13 +152,19 @@ function createApp(options = {}) {
 
   app.post('/ci/signal', (req, res) => {
     const payload = req.body || {};
-    const task = orchestrator.createTask({ ...payload, type: payload.type || 'signal' }, 'signal', true);
+    const idempotencyKey = req.get('Idempotency-Key') || payload.idempotencyKey || payload.signalId || null;
+    const task = orchestrator.createTask({
+      ...payload,
+      idempotencyKey,
+      type: payload.type || 'signal'
+    }, 'signal', true);
     res.status(202).json({ task: taskSummary(task) });
   });
 
   app.post('/ci/task', (req, res) => {
     const payload = req.body || {};
-    const task = orchestrator.createTask(payload, 'task', payload.queue !== false);
+    const idempotencyKey = req.get('Idempotency-Key') || payload.idempotencyKey || payload.signalId || null;
+    const task = orchestrator.createTask({ ...payload, idempotencyKey }, 'task', payload.queue !== false);
     res.status(201).json({ task: taskSummary(task) });
   });
 

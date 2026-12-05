@@ -52,6 +52,14 @@ class MemoryStore {
       .slice(-Math.max(1, Number(limit) || 50))
       .reverse();
   }
+
+  all() {
+    return this.buffer.slice();
+  }
+
+  async flush() {
+    await this.appendChain;
+  }
 }
 
 module.exports = { MemoryStore };

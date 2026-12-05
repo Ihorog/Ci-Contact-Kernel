@@ -1,0 +1,36 @@
+task_id: CI-P1-PERSISTENT-REALITY-001
+intent: Persist Ci operations and evidence so runtime state survives restart and can be verified from another client.
+current_state: P0 contracts exist; production persistence is not yet verified.
+target_state: One operation is persisted, reloaded after restart, and returns the same evidence and result.
+scope:
+  repositories:
+    - Ihorog/Ci-Contact-Kernel
+  paths:
+    - runtime/**
+    - local-runtime/**
+    - src/**
+    - test/**
+constraints:
+  - Preserve current public behavior unless a versioned contract change is required.
+  - Do not add a user-facing dashboard.
+  - Keep legacy adapters compatible where practical.
+permissions:
+  granted:
+    - Modify repository code, tests, workflows, and documentation required for this task.
+    - Open and update one task branch and pull request.
+  prohibited:
+    - Store provider secrets in repository files.
+    - Claim real external execution without provider evidence.
+acceptance:
+  - Stable operation_id survives process restart.
+  - Evidence persists with causal relation to the operation.
+  - Existing tests remain green.
+  - New restart-recovery test passes.
+evidence_required:
+  - Pull request number and URL.
+  - Commit SHA.
+  - CI check results.
+  - Test proving reload after restart.
+references:
+  - ci/control/PROJECT_CANON.md
+  - ci/control/EXECUTION_CONTRACT.md

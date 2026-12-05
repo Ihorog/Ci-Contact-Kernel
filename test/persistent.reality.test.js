@@ -9,6 +9,7 @@ const request = require('supertest');
 
 const appModule = require('../src/server');
 const { createApp } = appModule;
+const { TASK_STATUS } = require('../src/constants');
 
 test('P1: completed operation, evidence and idempotency survive restart', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-p1-'));
@@ -122,4 +123,41 @@ test('P1: signalId alone is a stable idempotency identity across restart', async
     .expect(202);
 
   assert.equal(second.body.task.id, first.body.task.id);
+});
+
+
+test('P1: ambiguous in-flight operation fails closed after restart', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-p1-ambiguous-'));
+  const memoryFilePath = path.join(dir, 'ci-memory.jsonl');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const app1 = createApp({ memoryFilePath });
+  const orchestrator1 = app1.locals.ciOrchestrator;
+  const task = orchestrator1.createTask(
+    { signalId: 'sig-p1-ambiguous-001', fact: true },
+    'test',
+    false
+  );
+
+  orchestrator1.transition(task, TASK_STATUS.RUNNING);
+  await orchestrator1.flushPersistence();
+
+  const app2 = createApp({ memoryFilePath });
+  const recovered = await request(app2)
+    .get(`/ci/task/${task.id}`)
+    .expect(200);
+
+  assert.equal(recovered.body.task.status, 'UNKNOWN');
+  assert.match(
+    recovered.body.task.nextSuggestedAction,
+    /Verify external state before retrying/i
+  );
+
+  const replay = await request(app2)
+    .post('/ci/signal')
+    .send({ signalId: 'sig-p1-ambiguous-001', fact: true })
+    .expect(202);
+
+  assert.equal(replay.body.task.id, task.id);
+  assert.equal(replay.body.task.status, 'UNKNOWN');
 });

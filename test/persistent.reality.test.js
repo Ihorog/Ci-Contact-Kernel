@@ -42,7 +42,7 @@ test('P1: completed operation, evidence and idempotency survive restart', async 
   assert.equal(executed.body.task.verification.status, 'verified');
   assert.ok(
     executed.body.task.verificationResults.some(
-      (entry) => entry.verifierId === 'result_outcome' && entry.status === 'PASS'
+      (entry) => entry.verifierId === 'result_outcome' && entry.status === 'pass'
     ),
     'completion evidence must be persisted'
   );

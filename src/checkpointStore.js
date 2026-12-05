@@ -47,6 +47,21 @@ class CheckpointStore {
     return this.checkpoints.get(checkpointId) || null;
   }
 
+  restore(checkpoint) {
+    if (!checkpoint || typeof checkpoint.id !== 'string' || typeof checkpoint.taskId !== 'string') {
+      return null;
+    }
+    const restored = JSON.parse(JSON.stringify(checkpoint));
+    this.checkpoints.set(restored.id, restored);
+    return restored;
+  }
+
+  forTask(taskId) {
+    return this.all()
+      .filter((checkpoint) => checkpoint.taskId === taskId)
+      .map((checkpoint) => JSON.parse(JSON.stringify(checkpoint)));
+  }
+
   /**
    * Record an approval decision (approved | rejected).
    */

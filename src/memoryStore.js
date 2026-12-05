@@ -18,20 +18,7 @@ class MemoryStore {
   }
 
   loadBuffer() {
-    const raw = fs.readFileSync(this.filePath, 'utf8').trim();
-    if (!raw) return;
-    this.buffer = raw
-      .split('\n')
-      .filter(Boolean)
-      .slice(-this.bufferLimit)
-      .map((line) => {
-        try {
-          return JSON.parse(line);
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean);
+    this.buffer = this.readAll().slice(-this.bufferLimit);
   }
 
   append(record) {
@@ -54,7 +41,23 @@ class MemoryStore {
   }
 
   all() {
-    return this.buffer.slice();
+    return this.readAll();
+  }
+
+  readAll() {
+    const raw = fs.readFileSync(this.filePath, 'utf8');
+    if (!raw) return [];
+    return raw
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(Boolean);
   }
 
   async flush() {

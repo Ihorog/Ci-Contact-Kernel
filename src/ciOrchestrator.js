@@ -64,6 +64,9 @@ class CiOrchestrator {
       deployOrDeviceConfirm: false,
       ...(options.permissions || {})
     };
+    // Per-call permissions may carry a task through an in-process queue, but
+    // are intentionally absent from task snapshots and are lost on restart.
+    this.transientPermissionOverrides = new Map();
     this.worker = null;
 
     this.rehydrateTasksFromMemory();
@@ -79,16 +82,43 @@ class CiOrchestrator {
     return value === null || value === undefined || value === '' ? null : String(value);
   }
 
+  permissionOverridesFrom(value = {}) {
+    const overrides = {};
+    for (const key of ['localWrite', 'repoWrite', 'externalApiWrite', 'deployOrDeviceConfirm']) {
+      if (typeof value?.[key] === 'boolean') overrides[key] = value[key];
+    }
+    return overrides;
+  }
+
+  permissionContextForTask(taskId) {
+    return {
+      ...this.permissions,
+      ...(this.transientPermissionOverrides.get(taskId) || {})
+    };
+  }
+
   snapshotTask(task) {
     return JSON.parse(JSON.stringify(task));
   }
 
   rehydrateTasksFromMemory() {
     const latest = new Map();
+    const checkpoints = new Map();
     for (const record of this.memoryStore.all()) {
       if (record && record.taskId && record.taskSnapshot && record.taskSnapshot.id) {
         latest.set(record.taskId, record.taskSnapshot);
       }
+      const checkpointSnapshots = [
+        ...(record?.checkpointSnapshots || []),
+        ...(record?.checkpointSnapshot ? [record.checkpointSnapshot] : [])
+      ];
+      for (const checkpoint of checkpointSnapshots) {
+        if (checkpoint?.id && checkpoint.taskId) checkpoints.set(checkpoint.id, checkpoint);
+      }
+    }
+
+    for (const checkpoint of checkpoints.values()) {
+      this.checkpointStore.restore(checkpoint);
     }
 
     for (const snapshot of latest.values()) {
@@ -105,6 +135,18 @@ class CiOrchestrator {
         task.status = TASK_STATUS.UNKNOWN;
         task.error = task.error || 'Process restarted while execution state was ambiguous.';
         task.nextSuggestedAction = 'Verify external state before retrying this operation.';
+      } else if (task.status === TASK_STATUS.QUEUED) {
+        const decision = evaluatePermission(task, this.permissions);
+        task.permissionDecision = `${decision.decision}: ${decision.reason}`;
+        if (decision.allowed) {
+          this.queue.push(task.id);
+        } else {
+          this.transition(task, TASK_STATUS.BLOCKED, {
+            permissionDecision: task.permissionDecision,
+            verification: { status: 'blocked', method: 'manual_confirmation_required' },
+            nextSuggestedAction: 'Re-grant the required permission before resuming this operation.'
+          });
+        }
       }
     }
 
@@ -160,7 +202,8 @@ class CiOrchestrator {
       approvalState: task.approvalState,
       error: task.error,
       nextSuggestedAction: task.nextSuggestedAction,
-      taskSnapshot: this.snapshotTask(task)
+      taskSnapshot: this.snapshotTask(task),
+      checkpointSnapshots: this.checkpointStore.forTask(task.id)
     });
 
     ciHub.emit('task.status.changed', { taskId: task.id, from: prev, to: nextStatus, task });
@@ -297,11 +340,20 @@ class CiOrchestrator {
     if (!task) return;
     if (task.status !== TASK_STATUS.QUEUED) return;
 
+    const decision = evaluatePermission(task, this.permissionContextForTask(task.id));
+    if (!decision.allowed) {
+      this.blockTaskForPermission(task, decision);
+      return;
+    }
+
     this.activeTaskId = task.id;
     try {
       await this.executeTask(task);
     } finally {
       this.activeTaskId = null;
+      if (task.status !== TASK_STATUS.WAITING_APPROVAL) {
+        this.transientPermissionOverrides.delete(task.id);
+      }
     }
   }
 
@@ -313,7 +365,15 @@ class CiOrchestrator {
       return task;
     }
 
-    const permissionContext = { ...this.permissions, ...permissionOverrides };
+    const suppliedOverrides = this.permissionOverridesFrom(permissionOverrides);
+    const operationOverrides = {
+      ...(this.transientPermissionOverrides.get(task.id) || {}),
+      ...suppliedOverrides
+    };
+    if (Object.keys(suppliedOverrides).length > 0) {
+      this.transientPermissionOverrides.set(task.id, operationOverrides);
+    }
+    const permissionContext = { ...this.permissions, ...operationOverrides };
     const decision = evaluatePermission(task, permissionContext);
     task.permissionDecision = `${decision.decision}: ${decision.reason}`;
     if (!decision.allowed) {
@@ -363,8 +423,27 @@ class CiOrchestrator {
       return { error: 'Checkpoint not found or does not belong to this task.' };
     }
 
+    const retryingAfterPermissionBlock =
+      task.status === TASK_STATUS.BLOCKED &&
+      task.permissionBlockedApprovalCheckpointId === checkpointId;
+    if (
+      cp.status !== 'pending_approval' ||
+      (task.status !== TASK_STATUS.WAITING_APPROVAL && !retryingAfterPermissionBlock)
+    ) {
+      return { error: 'Task is not waiting for this approval checkpoint.' };
+    }
+
+    const permission = evaluatePermission(task, this.permissionContextForTask(taskId));
+    if (!permission.allowed) {
+      task.permissionBlockedApprovalCheckpointId = checkpointId;
+      this.blockTaskForPermission(task, permission);
+      return { error: `Approval not accepted: ${permission.reason}`, task };
+    }
+
+    task.permissionDecision = `${permission.decision}: ${permission.reason}`;
     this.checkpointStore.decide(checkpointId, 'approved', actor, reason);
     task.approvalState = 'approved';
+    delete task.permissionBlockedApprovalCheckpointId;
 
     this.memoryStore.append({
       timestamp: now(),
@@ -373,10 +452,11 @@ class CiOrchestrator {
       decision: 'approved',
       actor,
       reason,
-      checkpointId
+      checkpointId,
+      checkpointSnapshots: this.checkpointStore.forTask(taskId)
     });
 
-    if (task.status === TASK_STATUS.WAITING_APPROVAL) {
+    if (task.status === TASK_STATUS.WAITING_APPROVAL || retryingAfterPermissionBlock) {
       this.transition(task, TASK_STATUS.QUEUED);
       this.queue.push(task.id);
       if (!this.activeTaskId) {
@@ -401,6 +481,7 @@ class CiOrchestrator {
     }
 
     this.checkpointStore.decide(checkpointId, 'rejected', actor, reason);
+    this.transientPermissionOverrides.delete(taskId);
     task.approvalState = 'rejected';
     task.nextSuggestedAction = `Approval rejected by ${actor}: ${reason}`;
 
@@ -411,7 +492,8 @@ class CiOrchestrator {
       decision: 'rejected',
       actor,
       reason,
-      checkpointId
+      checkpointId,
+      checkpointSnapshots: this.checkpointStore.forTask(taskId)
     });
 
     this.transition(task, TASK_STATUS.BLOCKED);
@@ -430,6 +512,15 @@ class CiOrchestrator {
       }
     }
     return false;
+  }
+
+  blockTaskForPermission(task, decision) {
+    const permissionDecision = `${decision.decision}: ${decision.reason}`;
+    this.transition(task, TASK_STATUS.BLOCKED, {
+      permissionDecision,
+      verification: { status: 'blocked', method: 'manual_confirmation_required' },
+      nextSuggestedAction: 'Re-grant the required permission before resuming this operation.'
+    });
   }
 
   _requiresApproval(task, center) {
@@ -465,10 +556,17 @@ class CiOrchestrator {
         taskId: task.id,
         event: 'approval_requested',
         checkpointId: cp.id,
-        center
+        center,
+        checkpointSnapshots: this.checkpointStore.forTask(task.id)
       });
 
       this.transition(task, TASK_STATUS.WAITING_APPROVAL);
+      return;
+    }
+
+    const permission = evaluatePermission(task, this.permissionContextForTask(task.id));
+    if (!permission.allowed) {
+      this.blockTaskForPermission(task, permission);
       return;
     }
 
@@ -512,9 +610,16 @@ class CiOrchestrator {
           event: 'approval_requested',
           checkpointId: cp.id,
           branchId: branch.id,
-          center: branch.executionCenter
+          center: branch.executionCenter,
+          checkpointSnapshots: this.checkpointStore.forTask(task.id)
         });
         continue;
+      }
+
+      const permission = evaluatePermission(task, this.permissionContextForTask(task.id));
+      if (!permission.allowed) {
+        this.blockTaskForPermission(task, permission);
+        return;
       }
 
       const result = await this._runHandler(branch.executionCenter, task);

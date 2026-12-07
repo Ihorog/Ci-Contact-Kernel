@@ -3,7 +3,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { GitHubAdapter, REPOSITORY_CREATE_ACTION } = require('../src/adapters/githubAdapter');
+const {
+  GitHubAdapter,
+  REPOSITORY_CREATE_ACTION,
+  registerGithubRepositoryCapability,
+} = require('../src/adapters/githubAdapter');
+const { CapabilityRegistry } = require('../src/capabilityRegistry');
 const { ResponsibilityGraph } = require('../src/ci/responsibilityGraph');
 
 const TASK_ID = 'task-111';
@@ -43,13 +48,17 @@ function createMemoryStoreForTest() {
 }
 
 function authorizedCiVerifier() {
-  return async ({ taskId, checkpointId, operationId, intent }) => ({
-    verified: true,
-    taskId,
-    checkpointId,
-    operationId,
-    intent,
-  });
+  return async ({ taskId, checkpointId, operationId, intent, requiredPermissions }) => {
+    assert.deepEqual(requiredPermissions, ['repoWrite', 'externalApiWrite']);
+    return {
+      verified: true,
+      taskId,
+      checkpointId,
+      operationId,
+      intent,
+      grantedPermissions: { repoWrite: true, externalApiWrite: true },
+    };
+  };
 }
 
 function approvedGraph(adapter, context = {}) {
@@ -284,12 +293,16 @@ test('Ci verifier must bind its approval to the same task, checkpoint, operation
     fetchCalls += 1;
     return response({ login: 'Ihorog' });
   }, {
-    verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent }) => ({
+    verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent, requiredPermissions }) => ({
       verified: true,
       taskId,
       checkpointId: 'different-checkpoint',
       operationId,
       intent,
+      grantedPermissions: {
+        repoWrite: requiredPermissions.includes('repoWrite'),
+        externalApiWrite: requiredPermissions.includes('externalApiWrite'),
+      },
     }),
   });
   const { graph, unit, approvalId } = approvedGraph(adapter);
@@ -299,4 +312,45 @@ test('Ci verifier must bind its approval to the same task, checkpoint, operation
   assert.equal(result.applied, false);
   assert.equal(result.error, 'ci_authorization_not_verified');
   assert.equal(fetchCalls, 0);
+});
+
+for (const missingPermission of ['repoWrite', 'externalApiWrite']) {
+  test(`Ci authorization fails closed when ${missingPermission} is not granted`, async () => {
+    let fetchCalls = 0;
+    const adapter = createAdapter(async () => {
+      fetchCalls += 1;
+      return response({ login: 'Ihorog' });
+    }, {
+      verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent, requiredPermissions }) => {
+        assert.deepEqual(requiredPermissions, ['repoWrite', 'externalApiWrite']);
+        return {
+          verified: true,
+          taskId,
+          checkpointId,
+          operationId,
+          intent,
+          grantedPermissions: {
+            repoWrite: missingPermission !== 'repoWrite',
+            externalApiWrite: missingPermission !== 'externalApiWrite',
+          },
+        };
+      },
+    });
+    const { graph, unit, approvalId } = approvedGraph(adapter);
+
+    const result = await graph.apply(unit.id, REPOSITORY_CREATE_ACTION, approvalId, adapter);
+
+    assert.equal(result.applied, false);
+    assert.equal(result.error, 'ci_authorization_permissions_missing');
+    assert.equal(fetchCalls, 0);
+  });
+}
+
+test('registered GitHub capability declares both required permission claims', () => {
+  const registry = new CapabilityRegistry();
+  registerGithubRepositoryCapability(registry, new GitHubAdapter());
+  const capability = registry.lookupByToolId(REPOSITORY_CREATE_ACTION);
+
+  assert.equal(capability.requiredPermissionLevel, 'L4_EXTERNAL_API_WRITE');
+  assert.deepEqual(capability.requiredPermissions, ['repoWrite', 'externalApiWrite']);
 });

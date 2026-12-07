@@ -16,6 +16,7 @@ const REPOSITORY_CREATE_ACTION = 'github.repository.create';
 const REPOSITORY_OWNER = 'Ihorog';
 const REPOSITORY_NAME = 'ci-kernel';
 const GITHUB_API_BASE = 'https://api.github.com';
+const REQUIRED_PERMISSION_CLAIMS = Object.freeze(['repoWrite', 'externalApiWrite']);
 const SAFE_ERRORS = new Set([
   'unsupported_github_action',
   'github_unit_required',
@@ -23,6 +24,7 @@ const SAFE_ERRORS = new Set([
   'approved_intent_binding_required',
   'ci_authorization_unavailable',
   'ci_authorization_not_verified',
+  'ci_authorization_permissions_missing',
   'durable_idempotency_unavailable',
   'idempotency_result_invalid',
   'idempotency_state_unknown',
@@ -269,6 +271,7 @@ class GitHubAdapter extends BaseAdapter {
         checkpointId,
         operationId,
         intent: expectedIntent,
+        requiredPermissions: [...REQUIRED_PERMISSION_CLAIMS],
       });
     } catch {
       return failure('ci_authorization_unavailable', { task_id: taskId, operation_id: operationId });
@@ -281,6 +284,9 @@ class GitHubAdapter extends BaseAdapter {
       || !matchesIntent(authorization.intent, expectedIntent)
     ) {
       return failure('ci_authorization_not_verified', { task_id: taskId, operation_id: operationId });
+    }
+    if (!REQUIRED_PERMISSION_CLAIMS.every((permission) => authorization.grantedPermissions?.[permission] === true)) {
+      return failure('ci_authorization_permissions_missing', { task_id: taskId, operation_id: operationId });
     }
 
     if (!this.idempotencyStore || typeof this.idempotencyStore.runOnce !== 'function') {
@@ -409,6 +415,7 @@ function registerGithubRepositoryCapability(registry, adapter) {
     riskClass: 'CRITICAL',
     declaredSideEffects: ['create-private-repository'],
     requiredPermissionLevel: 'L4_EXTERNAL_API_WRITE',
+    requiredPermissions: [...REQUIRED_PERMISSION_CLAIMS],
     inputsSchema: {
       type: 'object',
       properties: {
@@ -430,6 +437,7 @@ function registerGithubRepositoryCapability(registry, adapter) {
 module.exports = {
   GITHUB_API_BASE,
   GitHubAdapter,
+  REQUIRED_PERMISSION_CLAIMS,
   REPOSITORY_CREATE_ACTION,
   registerGithubRepositoryCapability,
 };

@@ -18,11 +18,21 @@ for an external write. Execution requires all of the following:
 3. The server-injected `verifyCiAuthorization` integration verifies that exact
    Ci task/checkpoint/intent. It must not trust a client-supplied boolean or MCP
    bearer token as the Ci authorization.
-4. An injected durable idempotency store implements
+4. Both permission claims are required: `repoWrite` (`L3_REPO_WRITE`) and
+   `externalApiWrite` (`L4_EXTERNAL_API_WRITE`). They are recorded as
+   `requiredPermissions` in capability metadata, in addition to the L4
+   `requiredPermissionLevel`.
+5. An injected durable idempotency store implements
    `runOnce({ key, fingerprint }, work)`. It must atomically reserve the
    operation key, reject a conflicting fingerprint, and replay the recorded
    terminal result (including an unknown/ambiguous result) rather than execute
    `work` again. The stable key is derived from the task and operation IDs.
+
+The verifier receives both claims in its `requiredPermissions` argument and
+must affirm them in its trusted response as
+`grantedPermissions: { repoWrite: true, externalApiWrite: true }`. Missing or
+false claims fail closed before any GitHub request; GitHub token scopes do not
+substitute for these Ci permission grants.
 
 ### Supported server-side injection path
 
@@ -33,7 +43,8 @@ these trusted runtime integrations:
   GitHub-unit request.
 - `verifyCiAuthorization`: a server-owned function that resolves and verifies
   the task/checkpoint state and exact operation intent from Ci's authoritative
-  state. It must not derive approval from MCP request fields.
+  state, and affirms both required permission claims in `grantedPermissions`.
+  It must not derive approval or grants from MCP request fields.
 - `githubIdempotencyStore`: a durable implementation of the atomic `runOnce`
   contract above.
 - `env`: runtime configuration, including `CI_GITHUB_REPOSITORY_CREATE_ENABLED`

@@ -342,6 +342,9 @@ async function executeTool({
       !capability
       || capability.riskClass !== 'CRITICAL'
       || capability.requiredPermissionLevel !== 'L4_EXTERNAL_API_WRITE'
+      || !Array.isArray(capability.requiredPermissions)
+      || !capability.requiredPermissions.includes('repoWrite')
+      || !capability.requiredPermissions.includes('externalApiWrite')
       || typeof capability.execute !== 'function'
     ) {
       return toolResult({ error: 'GitHub repository creation capability is unavailable.' }, true);

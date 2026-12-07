@@ -6,7 +6,9 @@ const request = require('supertest');
 
 const { createCiMcpApp } = require('../src/ciMcpServer');
 const { GitHubAdapter, REPOSITORY_CREATE_ACTION } = require('../src/adapters/githubAdapter');
+const { CapabilityRegistry } = require('../src/capabilityRegistry');
 const { ResponsibilityGraph } = require('../src/ci/responsibilityGraph');
+const { handleCiMcpMessage } = require('../src/ciMcpCore');
 
 function rpc(id, method, params = {}) {
   return { jsonrpc: '2.0', id, method, params };
@@ -245,12 +247,16 @@ test('MCP dispatches repository creation only through registered capability and 
       return testResponse({ full_name: 'Ihorog/ci-kernel', private: true });
     },
     githubIdempotencyStore: testIdempotencyStore(),
-    verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent }) => ({
+    verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent, requiredPermissions }) => ({
       verified: true,
       taskId,
       checkpointId,
       operationId,
       intent,
+      grantedPermissions: {
+        repoWrite: requiredPermissions.includes('repoWrite'),
+        externalApiWrite: requiredPermissions.includes('externalApiWrite'),
+      },
     }),
     responsibilityGraph: graph,
   });
@@ -325,3 +331,40 @@ test('MCP caller cannot override repository target or supply approval booleans',
   assert.equal(response.body.result.isError, true);
   assert.equal(calls.length, 0);
 });
+
+for (const missingPermission of ['repoWrite', 'externalApiWrite']) {
+  test(`MCP rejects registered GitHub capability missing ${missingPermission}`, async () => {
+    let executeCalls = 0;
+    const registry = new CapabilityRegistry();
+    registry.register({
+      toolId: 'github.repository.create',
+      riskClass: 'CRITICAL',
+      requiredPermissionLevel: 'L4_EXTERNAL_API_WRITE',
+      requiredPermissions: ['repoWrite', 'externalApiWrite'].filter((permission) => permission !== missingPermission),
+      execute: async () => {
+        executeCalls += 1;
+        return { applied: true };
+      },
+    });
+
+    const result = await handleCiMcpMessage({
+      message: rpc(25, 'tools/call', {
+        name: 'github_repository_create',
+        arguments: { unit_id: 'github-unit', approval_id: 'approved-request-locator' },
+      }),
+      headers: { authorization: 'Bearer ' + 'se' + 'cret' },
+      env: {
+        CI_MCP_WRITE_ENABLED: 'true',
+        CI_MCP_TOKEN: 'secret',
+        CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
+      },
+      capabilityRegistry: registry,
+      responsibilityGraph: { apply: async () => ({ applied: true }) },
+      githubRepositoryCreateEnabled: true,
+    });
+
+    assert.equal(result.response.result.isError, true);
+    assert.equal(result.response.result.structuredContent.error, 'GitHub repository creation capability is unavailable.');
+    assert.equal(executeCalls, 0);
+  });
+}

@@ -5,6 +5,7 @@ const { CiOrchestrator } = require('./ciOrchestrator');
 const { proxyKeeneticMcp, statusKeeneticConfig } = require('./keeneticMcpGateway');
 const { createMemoryStore, createVodyanyiService } = require('./vodyanyi');
 const { createKernel } = require('./ci/kernel');
+const { GrokContact } = require('./grokContact');
 
 const ciopen = {
   detectContext(signal = {}) {
@@ -131,6 +132,7 @@ function createApp(options = {}) {
   const kernel = options.kernel || createKernel(options);
   const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
   const runtimeEnv = options.env || process.env;
+  const grok = options.grokContact || new GrokContact({ env: runtimeEnv, fetchImpl: options.grokFetchImpl });
   const vodyanyi = options.vodyanyiService || createVodyanyiService({
     env: runtimeEnv,
     fetchImpl: options.fetchImpl || globalThis.fetch,
@@ -215,6 +217,23 @@ function createApp(options = {}) {
 
   app.get('/ci/status', (req, res) => {
     res.json(orchestrator.status());
+  });
+
+  // Maintainer authentication establishes the trusted caller; confirmation is
+  // an explicit per-operation decision, not a client-supplied permission map.
+  app.get('/ci/maintainer/grok/status', requireMaintainerAuth(runtimeEnv, ciRateLimiter), (_req, res) => {
+    res.json(grok.status());
+  });
+  app.get('/ci/maintainer/grok/result/:id', requireMaintainerAuth(runtimeEnv, ciRateLimiter), (req, res) => {
+    res.json(grok.result(req.params.id));
+  });
+  app.post('/ci/maintainer/grok/send', requireMaintainerAuth(runtimeEnv, ciRateLimiter), async (req, res) => {
+    const result = await grok.send({
+      taskId: req.body?.task_id,
+      scope: req.body?.scope,
+      confirmed: req.body?.confirm_paid_request,
+    }, { authenticated: true, paidRequestAuthorized: true });
+    res.json(result);
   });
 
   app.get('/ci/vodyanyi/status', async (_req, res) => {

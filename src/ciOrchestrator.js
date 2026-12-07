@@ -48,7 +48,7 @@ function nextId() {
 class CiOrchestrator {
   constructor(options = {}) {
     this.tasks = new Map();
-    this.maxTasksInMemory = options.maxTasksInMemory || 2000;
+    // Keep operation identities until a durable eviction/index policy exists.
     this.queue = [];
     this.activeTaskId = null;
     const runtimeMemoryPath = process.env.VERCEL
@@ -84,31 +84,34 @@ class CiOrchestrator {
   }
 
   rehydrateTasksFromMemory() {
-    const latest = new Map();
-    for (const record of this.memoryStore.all()) {
-      if (record && record.taskId && record.taskSnapshot && record.taskSnapshot.id) {
-        latest.set(record.taskId, record.taskSnapshot);
-      }
-    }
-
-    for (const snapshot of latest.values()) {
+    for (const snapshot of this.memoryStore.latestTaskSnapshots()) {
       const task = this.snapshotTask(snapshot);
       this.tasks.set(task.id, task);
 
       const key = task.idempotencyKey || this.idempotencyKeyForInput(task.payload || {});
-      if (key) this.idempotency.set(String(key), task.id);
+      if (key) {
+        const existing = this.idempotency.get(String(key));
+        if (existing && existing !== task.id) {
+          this.memoryStore.fail(new Error('Conflicting historical idempotency identity'));
+        }
+        this.idempotency.set(String(key), task.id);
+      }
 
       // Never blindly replay an action that may have crossed an external side-effect
       // boundary before the process stopped. Terminal tasks remain terminal; ambiguous
       // in-flight tasks remain inspectable and require an explicit recovery decision.
-      if ([TASK_STATUS.RUNNING, TASK_STATUS.VERIFYING].includes(task.status)) {
+      const terminal = [TASK_STATUS.COMPLETED, TASK_STATUS.FAILED,
+        TASK_STATUS.VERIFICATION_FAILED, TASK_STATUS.UNKNOWN].includes(task.status);
+      const partialExecution = (task.branches || []).some(branch => branch.result != null);
+      if (!terminal && ([TASK_STATUS.RUNNING, TASK_STATUS.VERIFYING,
+        TASK_STATUS.WAITING_APPROVAL].includes(task.status) ||
+        task.approvalState === 'approved' || partialExecution)) {
         task.status = TASK_STATUS.UNKNOWN;
         task.error = task.error || 'Process restarted while execution state was ambiguous.';
+        task.verification = { status: 'unknown', method: 'restart_reconciliation' };
         task.nextSuggestedAction = 'Verify external state before retrying this operation.';
       }
     }
-
-    this.pruneTasksIfNeeded();
   }
 
   async flushPersistence() {
@@ -133,40 +136,45 @@ class CiOrchestrator {
     }
   }
 
+  // Local MemoryStore enforces a synchronous durable boundary. Legacy remote
+  // adapters retain their existing async interface; cross-instance durability
+  // is outside this local-journal contract.
   transition(task, nextStatus, patch = {}) {
     const prev = task.status;
     const timestamp = now();
-    task.status = nextStatus;
-    task.updatedAt = timestamp;
-    Object.assign(task, patch);
+    this.memoryStore.assertHealthy?.();
+    const nextTask = { ...task, status: nextStatus, updatedAt: timestamp, ...patch };
 
     this.memoryStore.append({
       timestamp,
-      taskId: task.id,
-      signal: task.payload,
-      classification: task.classification,
-      node: task.targetNode,
-      executionCenter: task.executionCenter,
-      executionCenters: task.executionCenters,
-      permissionDecision: task.permissionDecision,
+      taskId: nextTask.id,
+      signal: nextTask.payload,
+      classification: nextTask.classification,
+      node: nextTask.targetNode,
+      executionCenter: nextTask.executionCenter,
+      executionCenters: nextTask.executionCenters,
+      permissionDecision: nextTask.permissionDecision,
       statusBefore: prev,
       statusAfter: nextStatus,
-      result: task.result,
-      verification: task.verification,
-      verificationResults: task.verificationResults,
-      incidentRecord: task.incidentRecord,
-      branches: task.branches,
-      checkpointId: task.checkpointId,
-      approvalState: task.approvalState,
-      error: task.error,
-      nextSuggestedAction: task.nextSuggestedAction,
-      taskSnapshot: this.snapshotTask(task)
+      result: nextTask.result,
+      verification: nextTask.verification,
+      verificationResults: nextTask.verificationResults,
+      incidentRecord: nextTask.incidentRecord,
+      branches: nextTask.branches,
+      checkpointId: nextTask.checkpointId,
+      approvalState: nextTask.approvalState,
+      error: nextTask.error,
+      nextSuggestedAction: nextTask.nextSuggestedAction,
+      taskSnapshot: this.snapshotTask(nextTask)
     });
+
+    Object.assign(task, nextTask);
 
     ciHub.emit('task.status.changed', { taskId: task.id, from: prev, to: nextStatus, task });
   }
 
   createTask(input = {}, source = 'api', shouldQueue = true) {
+    this.memoryStore.assertHealthy?.();
     const idempotencyKey = this.idempotencyKeyForInput(input);
     if (idempotencyKey) {
       const existingId = this.idempotency.get(idempotencyKey);
@@ -227,7 +235,6 @@ class CiOrchestrator {
 
     this.tasks.set(task.id, task);
     if (idempotencyKey) this.idempotency.set(idempotencyKey, task.id);
-    this.pruneTasksIfNeeded();
 
     task.classification = classifySignal(input);
     if (!input.permissionLevel) {
@@ -269,27 +276,19 @@ class CiOrchestrator {
   }
 
   getTask(id) {
+    this.memoryStore.assertHealthy?.();
     return this.tasks.get(id) || null;
   }
 
   recentTasks(limit = 50) {
+    this.memoryStore.assertHealthy?.();
     return Array.from(this.tasks.values())
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, Math.max(1, Number(limit) || 50));
   }
 
-  pruneTasksIfNeeded() {
-    if (this.tasks.size <= this.maxTasksInMemory) return;
-    const overflow = this.tasks.size - this.maxTasksInMemory;
-    const oldIds = Array.from(this.tasks.values())
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .slice(0, overflow)
-      .map((task) => task.id);
-    oldIds.forEach((id) => this.tasks.delete(id));
-    this.queue = this.queue.filter((id) => !oldIds.includes(id));
-  }
-
   async processNext() {
+    this.memoryStore.assertHealthy?.();
     if (this.activeTaskId || this.queue.length === 0) return;
 
     const taskId = this.queue.shift();
@@ -309,7 +308,9 @@ class CiOrchestrator {
     const task = this.getTask(taskId);
     if (!task) return null;
     if ([TASK_STATUS.COMPLETED, TASK_STATUS.FAILED, TASK_STATUS.VERIFICATION_FAILED, TASK_STATUS.UNKNOWN].includes(task.status)) {
-      task.nextSuggestedAction = 'Create a new task to execute this action again.';
+      if (task.status === TASK_STATUS.UNKNOWN) {
+        task.nextSuggestedAction = 'Verify external state before retrying this operation.';
+      }
       return task;
     }
 
@@ -333,8 +334,9 @@ class CiOrchestrator {
 
     if (task.status !== TASK_STATUS.QUEUED) {
       this.transition(task, TASK_STATUS.QUEUED);
-      this.queue.push(task.id);
     }
+    // Recovered queued tasks require an explicit run with current permissions.
+    if (!this.queue.includes(task.id)) this.queue.push(task.id);
 
     if (this.activeTaskId && this.activeTaskId !== task.id) {
       return this.getTask(task.id);
@@ -517,6 +519,7 @@ class CiOrchestrator {
         continue;
       }
 
+      this.transition(task, TASK_STATUS.RUNNING);
       const result = await this._runHandler(branch.executionCenter, task);
       branch.result = result;
 
@@ -636,6 +639,7 @@ class CiOrchestrator {
   }
 
   status() {
+    this.memoryStore.assertHealthy?.();
     const allTasks = Array.from(this.tasks.values());
     const byState = allTasks.reduce((acc, task) => {
       acc[task.status] = (acc[task.status] || 0) + 1;

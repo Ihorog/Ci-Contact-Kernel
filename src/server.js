@@ -399,6 +399,12 @@ function createApp(options = {}) {
     res.redirect('/ci-monitor.html');
   });
 
+  app.use((err, _req, res, next) => {
+    if (err.code !== 'CI_PERSISTENCE_UNAVAILABLE' || res.headersSent) return next(err);
+    return res.status(503).json({ error: 'CI_PERSISTENCE_UNAVAILABLE',
+      nextSuggestedAction: 'Reconcile the journal before retrying the same operation.' });
+  });
+
   if (options.startWorker) orchestrator.startWorker(options.workerIntervalMs);
   app.locals.ciOrchestrator = orchestrator;
   app.locals.vodyanyi = vodyanyi;

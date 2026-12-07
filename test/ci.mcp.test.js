@@ -229,16 +229,22 @@ test('MCP dispatches repository creation only through registered capability and 
   graph.approveRequest(gate.approvalRequest.requestId, 'user');
 
   const githubCalls = [];
-  const githubAdapter = new GitHubAdapter({
-    fetchImpl: async (url, init) => {
+  const app = createCiMcpApp({
+    env: {
+      CI_MCP_WRITE_ENABLED: 'true',
+      CI_MCP_TOKEN: 'secret',
+      CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
+      GITHUB_TOKEN: 'test-only-fake-github-token',
+    },
+    fetchImpl: async () => testResponse({}),
+    githubFetchImpl: async (url, init) => {
       const path = new URL(url).pathname;
       githubCalls.push([init.method, path, init.body || null]);
       if (path === '/user') return testResponse({ login: 'Ihorog' });
       if (path === '/user/repos') return testResponse({ id: 1 }, 201);
       return testResponse({ full_name: 'Ihorog/ci-kernel', private: true });
     },
-    tokenProvider: async () => 'fake-github-token',
-    idempotencyStore: testIdempotencyStore(),
+    githubIdempotencyStore: testIdempotencyStore(),
     verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent }) => ({
       verified: true,
       taskId,
@@ -246,15 +252,6 @@ test('MCP dispatches repository creation only through registered capability and 
       operationId,
       intent,
     }),
-  });
-  const app = createCiMcpApp({
-    env: {
-      CI_MCP_WRITE_ENABLED: 'true',
-      CI_MCP_TOKEN: 'secret',
-      CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
-    },
-    fetchImpl: async () => testResponse({}),
-    githubAdapter,
     responsibilityGraph: graph,
   });
 
@@ -284,7 +281,7 @@ test('MCP dispatches repository creation only through registered capability and 
     ['GET', '/repos/Ihorog/ci-kernel'],
   ]);
   assert.deepEqual(JSON.parse(githubCalls[1][2]), { name: 'ci-kernel', private: true });
-  assert.equal(JSON.stringify(result.body).includes('fake-github-token'), false);
+  assert.equal(JSON.stringify(result.body).includes('test-only-fake-github-token'), false);
 });
 
 test('MCP caller cannot override repository target or supply approval booleans', async () => {

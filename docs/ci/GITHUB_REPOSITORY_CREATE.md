@@ -24,11 +24,40 @@ for an external write. Execution requires all of the following:
    terminal result (including an unknown/ambiguous result) rather than execute
    `work` again. The stable key is derived from the task and operation IDs.
 
-The current standalone MCP server has no configured Ci checkpoint verifier or
-durable idempotency store. Therefore this capability remains hidden or fails
-closed unless those trusted server integrations are supplied. Do not replace
-these boundaries with an `approval_id` lookup alone, an `authorized: true`
-request field, or a process-local cache.
+### Supported server-side injection path
+
+The public `createCiMcpApp(options)` factory in `src/ciMcpServer.js` accepts
+these trusted runtime integrations:
+
+- `responsibilityGraph`: the existing graph containing the exact approved
+  GitHub-unit request.
+- `verifyCiAuthorization`: a server-owned function that resolves and verifies
+  the task/checkpoint state and exact operation intent from Ci's authoritative
+  state. It must not derive approval from MCP request fields.
+- `githubIdempotencyStore`: a durable implementation of the atomic `runOnce`
+  contract above.
+- `env`: runtime configuration, including `CI_GITHUB_REPOSITORY_CREATE_ENABLED`
+  and the secret-manager-provided `GITHUB_TOKEN`.
+- `githubFetchImpl`: optional transport injection, primarily useful for
+  isolated tests; production defaults to `globalThis.fetch`.
+
+The adapter and CapabilityRegistry are constructed by the factory when no
+custom `githubAdapter` is supplied. For the capability to be advertised, the
+factory must receive both the graph and an adapter configured with the
+checkpoint verifier and durable store; MCP writes must also be enabled and the
+explicit `CI_GITHUB_REPOSITORY_CREATE_ENABLED=true` feature flag must be set.
+The default exported `app = createCiMcpApp()` supplies none of the authorization
+or durable-store integrations, so it remains disabled even if the feature flag
+alone is set.
+
+The regression suite exercises this factory path with fake authorization,
+idempotency, and GitHub transport implementations only. Those fakes demonstrate
+local wiring, not production authorization or durable behavior. Do not substitute
+them for trusted backends. Until the trusted Ci checkpoint verifier and durable
+idempotency store are wired by the server owner, the standalone MCP capability
+remains hidden or fails closed. Never replace these boundaries with an
+`approval_id` lookup alone, an `authorized: true` request field, or a
+process-local cache.
 
 ## Provider contract
 

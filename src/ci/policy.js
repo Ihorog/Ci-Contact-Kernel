@@ -40,6 +40,7 @@ const ALWAYS_REQUIRES_APPROVAL = new Set([
   'revoke_permission',
   'register_account',
   'authorize_external',
+  'github.repository.create',
   'modify_billing',
   'destructive_state_change',
   'apply_write',

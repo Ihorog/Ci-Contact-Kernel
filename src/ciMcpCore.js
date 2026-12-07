@@ -168,6 +168,21 @@ const WRITE_TOOLS = [
     },
     { destructive: true, openWorld: true },
   ),
+  writeTool(
+    'github_repository_create',
+    'Create approved private GitHub repository',
+    'Apply an already approved Ci repository-creation operation for the fixed target Ihorog/ci-kernel. MCP authentication is not approval; the ResponsibilityGraph and authoritative Ci task/checkpoint must both authorize the exact action.',
+    {
+      type: 'object',
+      properties: {
+        unit_id: { type: 'string', minLength: 1, description: 'GitHub unit bound to the approved request.' },
+        approval_id: { type: 'string', minLength: 1, description: 'Locator for an existing approved request; not proof of approval.' },
+      },
+      required: ['unit_id', 'approval_id'],
+      additionalProperties: false,
+    },
+    { idempotent: true, destructive: true, openWorld: true },
+  ),
 ];
 
 function jsonRpcResult(id, result) {
@@ -240,7 +255,17 @@ async function controlPlaneRequest({ fetchImpl, baseUrl, path, method = 'GET', b
   return { ok: true, status: response.status, data };
 }
 
-async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl }) {
+async function executeTool({
+  name,
+  args,
+  writeAuthorized,
+  fetchImpl,
+  baseUrl,
+  env = {},
+  capabilityRegistry,
+  responsibilityGraph,
+  githubRepositoryCreateEnabled = false,
+}) {
   if (name === 'ci_status') {
     const result = await controlPlaneRequest({ fetchImpl, baseUrl, path: '/ci/status' });
     return result.ok ? toolResult(result.data) : toolResult(result.error, true);
@@ -297,10 +322,51 @@ async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl }) 
     return result.ok ? toolResult(result.data) : toolResult(result.error, true);
   }
 
+  if (name === 'github_repository_create') {
+    if (!writeAuthorized) return toolResult({ error: 'MCP write capability is disabled or unauthorized.' }, true);
+    if (!githubRepositoryCreateEnabled || !normalizeBoolean(env.CI_GITHUB_REPOSITORY_CREATE_ENABLED)) {
+      return toolResult({ error: 'GitHub repository creation is not configured for this MCP runtime.' }, true);
+    }
+    if (
+      !args
+      || typeof args !== 'object'
+      || Array.isArray(args)
+      || !args.unit_id
+      || !args.approval_id
+      || Object.keys(args).some((key) => !['unit_id', 'approval_id'].includes(key))
+    ) {
+      return toolResult({ error: 'unit_id and approval_id are required; caller-supplied target or authorization fields are rejected.' }, true);
+    }
+    const capability = capabilityRegistry?.lookupByToolId('github.repository.create');
+    if (
+      !capability
+      || capability.riskClass !== 'CRITICAL'
+      || capability.requiredPermissionLevel !== 'L4_EXTERNAL_API_WRITE'
+      || typeof capability.execute !== 'function'
+    ) {
+      return toolResult({ error: 'GitHub repository creation capability is unavailable.' }, true);
+    }
+    const result = await capability.execute({
+      responsibilityGraph,
+      unit_id: args.unit_id,
+      approval_id: args.approval_id,
+    });
+    return toolResult(result, result?.applied !== true);
+  }
+
   return null;
 }
 
-async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = globalThis.fetch, baseUrl }) {
+async function handleCiMcpMessage({
+  message,
+  headers,
+  env = {},
+  fetchImpl = globalThis.fetch,
+  baseUrl,
+  capabilityRegistry,
+  responsibilityGraph,
+  githubRepositoryCreateEnabled = false,
+}) {
   const origin = validateOrigin(headers, env);
   if (!origin.ok) {
     return { httpStatus: 403, response: { error: 'Origin not allowed.' } };
@@ -355,7 +421,13 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
     return {
       httpStatus: 200,
       response: jsonRpcResult(id, {
-        tools: writeAuthorized ? [...READ_TOOLS, ...WRITE_TOOLS] : READ_TOOLS,
+        tools: writeAuthorized
+          ? [...READ_TOOLS, ...WRITE_TOOLS.filter((tool) => (
+            tool.name !== 'github_repository_create' || (
+              githubRepositoryCreateEnabled && normalizeBoolean(env.CI_GITHUB_REPOSITORY_CREATE_ENABLED)
+            )
+          ))]
+          : READ_TOOLS,
       }),
     };
   }
@@ -370,9 +442,25 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
       return { httpStatus: 200, response: jsonRpcError(id, -32602, `Unknown tool: ${name || '(empty)'}`) };
     }
     try {
-      const result = await executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl });
+      const result = await executeTool({
+        name,
+        args,
+        writeAuthorized,
+        fetchImpl,
+        baseUrl,
+        env,
+        capabilityRegistry,
+        responsibilityGraph,
+        githubRepositoryCreateEnabled,
+      });
       return { httpStatus: 200, response: jsonRpcResult(id, result) };
     } catch (error) {
+      if (name === 'github_repository_create') {
+        return {
+          httpStatus: 200,
+          response: jsonRpcResult(id, toolResult({ error: 'GitHub repository operation failed closed.' }, true)),
+        };
+      }
       return {
         httpStatus: 200,
         response: jsonRpcResult(id, toolResult({ error: 'Ci+ MCP tool call failed.', detail: String(error?.message || error).slice(0, 500) }, true)),

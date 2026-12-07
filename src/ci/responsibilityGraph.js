@@ -181,13 +181,19 @@ class ResponsibilityGraph {
    */
   async apply(unitId, action, approvalId, adapter) {
     const req = this._pendingApprovals.get(approvalId);
-    if (!req || req.status !== 'approved') {
+    if (
+      !req
+      || req.status !== 'approved'
+      || req.decision !== 'approved'
+      || req.unitId !== unitId
+      || req.action !== action
+    ) {
       this.audit.record(AUDIT_EVENT_TYPES.ACTION_BLOCKED, unitId, {
         action,
-        reason: 'No valid approval found.',
+        reason: 'No valid approval found for this unit and action.',
         approvalId,
       });
-      return { applied: false, error: 'Action blocked: no valid approved request.' };
+      return { applied: false, error: 'Action blocked: no valid approved request for this unit and action.' };
     }
 
     const unit = this.registry.get(unitId);
@@ -197,9 +203,9 @@ class ResponsibilityGraph {
 
     let result;
     try {
-      result = await adapter.apply(unit, action, approvalId);
-    } catch (err) {
-      result = { applied: false, error: err.message };
+      result = await adapter.apply(unit, action, approvalId, req);
+    } catch {
+      result = { applied: false, error: 'Adapter execution failed.' };
     }
 
     const eventType = result.applied ? AUDIT_EVENT_TYPES.ACTION_APPLIED : AUDIT_EVENT_TYPES.ACTION_BLOCKED;

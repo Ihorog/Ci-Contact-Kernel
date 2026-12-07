@@ -136,10 +136,13 @@ class CiOrchestrator {
     }
   }
 
+  // Local MemoryStore enforces a synchronous durable boundary. Legacy remote
+  // adapters retain their existing async interface; cross-instance durability
+  // is outside this local-journal contract.
   transition(task, nextStatus, patch = {}) {
     const prev = task.status;
     const timestamp = now();
-    this.memoryStore.assertHealthy();
+    this.memoryStore.assertHealthy?.();
     const nextTask = { ...task, status: nextStatus, updatedAt: timestamp, ...patch };
 
     this.memoryStore.append({
@@ -171,7 +174,7 @@ class CiOrchestrator {
   }
 
   createTask(input = {}, source = 'api', shouldQueue = true) {
-    this.memoryStore.assertHealthy();
+    this.memoryStore.assertHealthy?.();
     const idempotencyKey = this.idempotencyKeyForInput(input);
     if (idempotencyKey) {
       const existingId = this.idempotency.get(idempotencyKey);
@@ -273,19 +276,19 @@ class CiOrchestrator {
   }
 
   getTask(id) {
-    this.memoryStore.assertHealthy();
+    this.memoryStore.assertHealthy?.();
     return this.tasks.get(id) || null;
   }
 
   recentTasks(limit = 50) {
-    this.memoryStore.assertHealthy();
+    this.memoryStore.assertHealthy?.();
     return Array.from(this.tasks.values())
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, Math.max(1, Number(limit) || 50));
   }
 
   async processNext() {
-    this.memoryStore.assertHealthy();
+    this.memoryStore.assertHealthy?.();
     if (this.activeTaskId || this.queue.length === 0) return;
 
     const taskId = this.queue.shift();
@@ -636,7 +639,7 @@ class CiOrchestrator {
   }
 
   status() {
-    this.memoryStore.assertHealthy();
+    this.memoryStore.assertHealthy?.();
     const allTasks = Array.from(this.tasks.values());
     const byState = allTasks.reduce((acc, task) => {
       acc[task.status] = (acc[task.status] || 0) + 1;

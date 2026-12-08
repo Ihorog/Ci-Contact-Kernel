@@ -5,9 +5,17 @@ on:
     paths:
       - 'android/ci-point/**'
       - 'tools/local-ai/**'
+      - 'src/server.js'
+      - 'public/ci-widget.html'
+      - 'public/ci-local-card*'
+      - 'vercel.json'
+      - 'test/fixtures/calendar-context.tsv'
+      - 'test/fixtures/calendar-annual.*'
+      - 'test/android/CiCalendarContextContract.java'
       - 'Cipole (2).png'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
+      - '.github/scripts/ci-calendar-preview-smoke.py'
   push:
     branches: [main]
     paths:
@@ -36,6 +44,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Verify shared calendar context contract
+        run: |
+          out="$(mktemp -d)"
+          javac -d "$out" android/ci-point/app/src/main/java/ua/cimeika/cipoint/CiCalendarContext.java android/ci-point/app/src/main/java/ua/cimeika/cipoint/CiCalendarCard.java test/android/CiCalendarContextContract.java
+          java -cp "$out" ua.cimeika.cipoint.CiCalendarContextContract test/fixtures/calendar-context.tsv test/fixtures/calendar-annual.ics test/fixtures/calendar-annual.tsv
 
       - name: Verify context action runtime
         run: python3 -m unittest discover -s tools/local-ai -p 'test_*.py'
@@ -79,6 +93,7 @@ jobs:
 
       - name: Prepare stable Android signing identity
         id: signing
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           CI_ANDROID_KEYSTORE_B64: ${{ secrets.CI_ANDROID_KEYSTORE_B64 }}
           CI_ANDROID_STORE_PASSWORD: ${{ secrets.CI_ANDROID_STORE_PASSWORD }}
@@ -104,14 +119,37 @@ jobs:
       - name: Lint and build APKs
         env:
           CI_ANDROID_KEYSTORE_FILE: ${{ steps.signing.outputs.keystore }}
-          CI_ANDROID_STORE_PASSWORD: ${{ secrets.CI_ANDROID_STORE_PASSWORD }}
-          CI_ANDROID_KEY_ALIAS: ${{ secrets.CI_ANDROID_KEY_ALIAS }}
-          CI_ANDROID_KEY_PASSWORD: ${{ secrets.CI_ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace
+          CI_ANDROID_STORE_PASSWORD: ${{ steps.signing.outputs.ready == 'true' && secrets.CI_ANDROID_STORE_PASSWORD || '' }}
+          CI_ANDROID_KEY_ALIAS: ${{ steps.signing.outputs.ready == 'true' && secrets.CI_ANDROID_KEY_ALIAS || '' }}
+          CI_ANDROID_KEY_PASSWORD: ${{ steps.signing.outputs.ready == 'true' && secrets.CI_ANDROID_KEY_PASSWORD || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          extra=()
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            extra+=(
+              "-PCI_OPERATOR_BASE_URL=http://127.0.0.1:1"
+              "-PCI_OPERATOR_HEALTH_URL=http://127.0.0.1:1/health"
+              "-PCI_CLOUD_SIGNAL_URL=http://127.0.0.1:1/ci/signal"
+            )
+          fi
+          ./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease --stacktrace "${extra[@]}"
         working-directory: android/ci-point
 
       - name: Hash hardened APK
         run: sha256sum android/ci-point/app/build/outputs/apk/release/app-release.apk
+
+      - name: Build isolated Ci Preview APK
+        if: github.event_name == 'pull_request'
+        shell: bash
+        working-directory: android/ci-point
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/ci-point-baseline.apk"
+          ./gradlew :app:assembleRelease -PCI_CALENDAR_PREVIEW=true --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/ci-point-preview.apk"
+          cp "$RUNNER_TEMP/ci-point-baseline.apk" app/build/outputs/apk/release/app-release.apk
+          sha256sum "$RUNNER_TEMP/ci-point-preview.apk"
 
       - name: Enable KVM access
         run: |
@@ -134,6 +172,14 @@ jobs:
         with:
           name: ci-point-release-apk
           path: android/ci-point/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload isolated calendar preview APK
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-point-calendar-preview-apk
+          path: ${{ runner.temp }}/ci-point-preview.apk
           if-no-files-found: error
 
   deliver:

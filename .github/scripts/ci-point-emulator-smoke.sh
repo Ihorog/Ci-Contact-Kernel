@@ -69,3 +69,10 @@ echo "CI_POINT_ANDROID_SMOKE=PASS"
 echo "CI_POINT_VERSION=$EXPECTED_VERSION"
 echo "CI_POINT_APK=$APK"
 echo "CI_POINT_PID=$PID"
+
+if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
+  adb shell am force-stop "$PACKAGE"
+  test -s "$RUNNER_TEMP/ci-point-preview.apk"
+  adb install "$RUNNER_TEMP/ci-point-preview.apk"
+  python3 .github/scripts/ci-calendar-preview-smoke.py
+fi

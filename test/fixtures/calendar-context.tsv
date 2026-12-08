@@ -1,0 +1,12 @@
+empty	2026-12-03	-	false	false	SELECT_EVENT	-
+ahead	2026-12-03	2026-12-06	false	false	CONFIRM_AND_PREPARE	2026-12-05
+today	2026-12-03	2026-12-03	false	false	CONFIRM_AND_PREPARE	2026-12-03
+unprepared-past	2026-12-03	2026-12-02	false	false	EXPIRED	2026-12-03
+prepared	2026-12-03	2026-12-06	true	false	EXPORT	2026-12-05
+last-export-day	2026-12-10	2026-12-03	true	false	EXPORT	2026-12-10
+expired	2026-12-11	2026-12-03	true	false	EXPIRED	2026-12-11
+completed	2026-12-03	2026-12-06	true	true	COMPLETE	2026-12-05
+receipt-survives-expiry	2026-12-11	2026-12-03	true	true	COMPLETE	2026-12-11
+no-receipt-without-card	2026-12-03	2026-12-06	false	true	CONFIRM_AND_PREPARE	2026-12-05
+leap-day	2028-02-28	2028-03-01	false	false	CONFIRM_AND_PREPARE	2028-02-29
+year-boundary	2026-12-30	2027-01-01	false	false	CONFIRM_AND_PREPARE	2026-12-31

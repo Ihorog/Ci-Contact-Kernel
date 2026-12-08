@@ -13,9 +13,29 @@
     {
       "src": "src/ciMcpServer.js",
       "use": "@vercel/node"
+    },
+    {
+      "src": "public/ci-widget.html",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "public/ci-local-card.mjs",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "public/ci-local-card-sw.js",
+      "use": "@vercel/static"
+    },
+    {
+      "src": "public/ci-mark-dark.png",
+      "use": "@vercel/static"
     }
   ],
   "routes": [
+    {
+      "src": "/(ci-widget\\.html|ci-local-card\\.mjs|ci-local-card-sw\\.js|ci-mark-dark\\.png)$",
+      "dest": "/public/$1"
+    },
     {
       "src": "/mcp/ci/?$",
       "dest": "src/ciMcpServer.js"

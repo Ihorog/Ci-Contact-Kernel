@@ -67,11 +67,14 @@ public final class CiOverlayService extends Service {
     private CiSwipeVisualLayer swipeVisuals;
     private CiExternalAssistantAdapter externalAssistant;
     private org.json.JSONObject lastDisplayableResult;
+    private org.json.JSONObject lastRuntimeBinding;
     private long contextGeneration;
     private long interactionGeneration;
 
     private enum OverlayState { PASSIVE, CONTEXT, MOVE, DOCKED, PULSE, HIDDEN }
+    private enum CiPhase { PASSIVE, CONTEXT, CONFIRM, RESULT }
     private OverlayState overlayState = OverlayState.PASSIVE;
+    private CiPhase ciPhase = CiPhase.PASSIVE;
     private String dockSide = "";
     private Runnable passiveBreath;
 
@@ -816,6 +819,7 @@ public final class CiOverlayService extends Service {
         if (contextProvider == null || pointParams == null) return;
         final long generation = ++contextGeneration;
         setState(OverlayState.CONTEXT);
+        ciPhase = CiPhase.CONTEXT;
         contextProvider.requestContext(gesture, direction, state, new CiContextProvider.Callback() {
             @Override public void onSuccess(org.json.JSONObject payload) {
                 if (generation != contextGeneration || overlayState == OverlayState.HIDDEN) return;
@@ -824,6 +828,10 @@ public final class CiOverlayService extends Service {
             @Override public void onError(String error) {
                 if (generation != contextGeneration) return;
                 handleVoiceError(error);
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (generation != contextGeneration) return;
+                handleRuntimeBinding(binding);
             }
         });
     }
@@ -835,7 +843,14 @@ public final class CiOverlayService extends Service {
             state.put("dock_side", dockSide);
             state.put("halo_visible", contextHalo != null && contextHalo.isVisible());
             state.put("timestamp", System.currentTimeMillis());
+            state.put(
+                    "ci_phase",
+                    ciPhase.name().toLowerCase(java.util.Locale.ROOT)
+            );
             if (lastDisplayableResult != null) state.put("last_result", lastDisplayableResult);
+            if (lastRuntimeBinding != null) {
+                state.put("runtime_operation", lastRuntimeBinding);
+            }
         } catch (Exception ignored) { }
         return state;
     }
@@ -855,6 +870,7 @@ public final class CiOverlayService extends Service {
         final long generation = ++contextGeneration;
         clearContextHalo();
         setState(OverlayState.PULSE);
+        ciPhase = CiPhase.CONTEXT;
         contextProvider.execute(card, currentContextState(), new CiContextProvider.Callback() {
             @Override public void onSuccess(org.json.JSONObject payload) {
                 if (generation != contextGeneration) return;
@@ -863,6 +879,10 @@ public final class CiOverlayService extends Service {
             @Override public void onError(String error) {
                 if (generation != contextGeneration) return;
                 handleVoiceError(error);
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (generation != contextGeneration) return;
+                handleRuntimeBinding(binding);
             }
         });
     }
@@ -898,8 +918,10 @@ public final class CiOverlayService extends Service {
             showResultProjection(result);
             String action = result.optString("action", "answer");
             if (result.optBoolean("requires_confirmation", false)) {
+                ciPhase = CiPhase.CONFIRM;
                 emitExecutionEvidence(action, "confirmation_required", "not_executed", result);
             } else {
+                ciPhase = CiPhase.RESULT;
                 executeResolvedAction(action, result);
             }
         }
@@ -920,6 +942,75 @@ public final class CiOverlayService extends Service {
                 }
             }, 220L);
         }
+    }
+
+    private void handleRuntimeBinding(org.json.JSONObject binding) {
+        if (binding == null || binding.length() == 0) return;
+        lastRuntimeBinding = binding;
+
+        String runtimeState = binding.optString("state", "")
+                .trim()
+                .toUpperCase(java.util.Locale.ROOT);
+        boolean verified = binding.optBoolean("verified", false);
+
+        Intent event = new Intent(ACTION_CI_RESULT);
+        event.putExtra("timestamp", System.currentTimeMillis());
+        event.putExtra("source", "ci-overlay-v5");
+        event.putExtra("phase", "runtime");
+        event.putExtra(
+                "operation_id",
+                binding.optString("operation_id", "")
+        );
+        event.putExtra(
+                "local_operation_id",
+                binding.optString("local_operation_id", "")
+        );
+        event.putExtra("runtime_state", runtimeState);
+        event.putExtra("verified", verified);
+        sendBroadcast(event);
+
+        if ("WAITING_APPROVAL".equals(runtimeState)) {
+            ciPhase = CiPhase.CONFIRM;
+            setState(OverlayState.CONTEXT);
+            if (watchHalo != null && watchHalo.isVisible()) {
+                watchHalo.setVoiceState(CiWatchHalo.STATE_PROCESSING);
+            }
+            return;
+        }
+
+        if ("COMPLETED".equals(runtimeState)) {
+            if (!verified) {
+                ciPhase = CiPhase.CONTEXT;
+                setState(OverlayState.CONTEXT);
+                return;
+            }
+            ciPhase = CiPhase.RESULT;
+            org.json.JSONObject payload = binding.optJSONObject("payload");
+            org.json.JSONObject task = payload != null
+                    ? payload.optJSONObject("task")
+                    : null;
+            org.json.JSONObject result = task != null
+                    ? task.optJSONObject("result")
+                    : null;
+            if (result != null && isDisplayableResult(result)) {
+                lastDisplayableResult = result;
+                showResultProjection(result);
+            }
+            pulseResult();
+            return;
+        }
+
+        if ("FAILED".equals(runtimeState)
+                || "VERIFICATION_FAILED".equals(runtimeState)
+                || "UNKNOWN".equals(runtimeState)
+                || "BLOCKED".equals(runtimeState)) {
+            ciPhase = CiPhase.CONTEXT;
+            pulseError();
+            return;
+        }
+
+        ciPhase = CiPhase.CONTEXT;
+        setState(OverlayState.CONTEXT);
     }
 
     private void invalidateContextRequests() {
@@ -952,6 +1043,8 @@ public final class CiOverlayService extends Service {
         clearContextHalo();
         clearResultProjection();
         lastDisplayableResult = null;
+        lastRuntimeBinding = null;
+        ciPhase = CiPhase.PASSIVE;
         setState(OverlayState.PASSIVE);
         emitSemanticGesture("zero_state", "double_tap");
     }
@@ -1023,10 +1116,12 @@ public final class CiOverlayService extends Service {
 
         showResultProjection(result);
         if (result.optBoolean("requires_confirmation", false)) {
+            ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             emitExecutionEvidence(action, "confirmation_required", "not_executed", result);
             return;
         }
+        ciPhase = CiPhase.RESULT;
         executeResolvedAction(action, result);
     }
 

@@ -822,3 +822,31 @@ test('settlement rechecks the main identity after mock dispatch', async t => {
   assert.equal(h.service.result(taskId).status, 'blocked');
   assert.equal(calls, 1);
 });
+
+test('an inconclusive handshake keeps only its receipt across restart and never dispatches twice', async t => {
+  let calls = 0;
+  const h = harness(t, {}, async (_url, init) => {
+    calls++;
+    return success(init, { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'wrong-private-output' }] }] });
+  });
+  const taskId = id();
+  const result = await authorized(h.service, taskId);
+  assert.equal(result.status, 'uncertain');
+  assert.equal(result.provider_response_id, 'resp_test_123');
+  assert.equal(result.output, undefined);
+  const reopened = new GrokContact({ env: h.env, fetchImpl: noNetwork, testOnlyAllowEphemeralJournal: true });
+  assert.deepEqual(reopened.result(taskId), result);
+  assert.deepEqual(await authorized(reopened, taskId), result);
+  assert.equal(reopened.status().verified, false);
+  assert.ok(!fs.readFileSync(h.env.CI_GROK_JOURNAL_PATH, 'utf8').includes('wrong-private-output'));
+  assert.equal(calls, 1);
+});
+
+test('authorized result lookups share a single per-client quota across task IDs', async t => {
+  const h = harness(t);
+  const app = createApp({ env: h.env, memoryFilePath: path.join(h.dir, 'ci.jsonl'),
+    grokContact: h.service, rateLimit: { windowMs: 60000, maxRequests: 1 } });
+  const read = () => request(app).get(`/ci/maintainer/grok/result/${id()}`).set('Authorization', ['Bearer', TOKEN].join(' '));
+  await read().expect(200);
+  await read().expect(429);
+});

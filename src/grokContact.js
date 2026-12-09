@@ -177,7 +177,10 @@ function publicResult(task, key) {
     if (key && (task.providerResponseId.includes(key) || task.output.includes(key))) return { status: 'blocked' };
     return { task_id: task.id, status: 'verified', provider_response_id: task.providerResponseId, output: task.output };
   }
-  return { task_id: task.id, status: 'uncertain', next_action: 'Reconcile before any retry.' };
+  const result = { task_id: task.id, status: 'uncertain', next_action: 'Reconcile before any retry.' };
+  if (typeof task.providerResponseId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,200}$/.test(task.providerResponseId) &&
+      (!key || !task.providerResponseId.includes(key))) result.provider_response_id = task.providerResponseId;
+  return result;
 }
 
 class GrokContact {
@@ -265,9 +268,9 @@ class GrokContact {
       key: config.key, model: config.model, nonce: task.nonce,
       timeoutMs: config.timeoutMs, maxOutputTokens: config.outputTokens,
     });
-    const settled = evidence
+    const settled = evidence?.verified === true
       ? { ...task, status: 'verified', providerResponseId: evidence.providerResponseId, output: evidence.output }
-      : { ...task, status: 'uncertain' };
+      : { ...task, status: 'uncertain', ...(evidence?.providerResponseId && { providerResponseId: evidence.providerResponseId }) };
     try {
       const deadline = Date.now() + 500;
       while (true) {

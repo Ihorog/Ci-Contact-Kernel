@@ -29,8 +29,8 @@ const ciopen = {
 
 function createSimpleRateLimiter({ windowMs = 60_000, maxRequests = 120 } = {}) {
   const buckets = new Map();
-  return (req, res, next) => {
-    const key = `${req.ip}:${req.path}`;
+  return (req, res, next, bucketPath = req.path) => {
+    const key = `${req.ip}:${bucketPath}`;
     const now = Date.now();
     const entry = buckets.get(key) || { count: 0, resetAt: now + windowMs };
     if (now > entry.resetAt) {
@@ -123,10 +123,10 @@ function maintainerAuth(req, env) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function requireMaintainerAuth(env, rateLimiter) {
+function requireMaintainerAuth(env, rateLimiter, bucketPath) {
   return (req, res, next) => rateLimiter(req, res, () => maintainerAuth(req, env)
     ? next()
-    : res.status(401).json({ error: 'Maintainer authentication required.' }));
+    : res.status(401).json({ error: 'Maintainer authentication required.' }), bucketPath);
 }
 
 // Resolve existing ancestors too, so nonexistent paths under symlinked
@@ -295,7 +295,8 @@ function createApp(options = {}) {
   app.get('/ci/maintainer/grok/status', requireMaintainerAuth(runtimeEnv, ciRateLimiter), (_req, res) => {
     res.json(grok.status());
   });
-  app.get('/ci/maintainer/grok/result/:id', requireMaintainerAuth(runtimeEnv, ciRateLimiter), (req, res) => {
+  const grokResultPath = '/ci/maintainer/grok/result/:id';
+  app.get(grokResultPath, requireMaintainerAuth(runtimeEnv, ciRateLimiter, grokResultPath), (req, res) => {
     res.json(grok.result(req.params.id));
   });
   app.post('/ci/maintainer/grok/send', requireMaintainerAuth(runtimeEnv, ciRateLimiter), async (req, res) => {

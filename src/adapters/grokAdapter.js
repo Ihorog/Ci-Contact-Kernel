@@ -68,17 +68,18 @@ class GrokAdapter extends BaseAdapter {
           });
           if (!response.ok) return null;
           const data = await boundedJson(response);
-          if (!data || data.status !== 'completed' ||
-              typeof data.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,200}$/.test(data.id) ||
-              data.id.includes(key) || !Array.isArray(data.output) || data.output.length > 16 ||
-              data.output.some(item => !item || !['reasoning', 'message'].includes(item.type))) return null;
+          if (typeof data?.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,200}$/.test(data.id) ||
+              data.id.includes(key)) return null;
+          const receipt = { verified: false, providerResponseId: data.id };
+          if (data.status !== 'completed' || !Array.isArray(data.output) || data.output.length > 16 ||
+              data.output.some(item => !item || !['reasoning', 'message'].includes(item.type))) return receipt;
           const messages = data.output.filter(item => item.type === 'message');
-          if (messages.length !== 1) return null;
+          if (messages.length !== 1) return receipt;
           const message = messages[0];
           if (!message || message.type !== 'message' || message.role !== 'assistant' ||
               !Array.isArray(message.content) || message.content.length !== 1 ||
-              message.content[0]?.type !== 'output_text' || message.content[0]?.text !== nonce) return null;
-          return { providerResponseId: data.id, output: nonce };
+              message.content[0]?.type !== 'output_text' || message.content[0]?.text !== nonce) return receipt;
+          return { verified: true, providerResponseId: data.id, output: nonce };
         })(),
         new Promise((resolve) => {
           timer = setTimeout(() => { controller.abort(); resolve(null); }, timeoutMs);

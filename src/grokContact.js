@@ -11,6 +11,9 @@ const { GrokAdapter } = require('./adapters/grokAdapter');
 
 const CAPABILITY_ID = 'ci.contact.grok.handshake';
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const MAX_REQUESTS = 64;
+const MAX_RECORDS = 2 * MAX_REQUESTS;
+const MAX_BYTES = 128 * 1024;
 
 function integer(value, max) {
   if (!/^[1-9][0-9]*$/.test(String(value || ''))) return null;
@@ -22,7 +25,7 @@ function configuration(env, testOnlyAllowEphemeralJournal = false) {
   const model = typeof env.CI_GROK_MODEL === 'string' ? env.CI_GROK_MODEL : '';
   const key = typeof env.XAI_API_KEY === 'string' ? env.XAI_API_KEY : '';
   const journal = typeof env.CI_GROK_JOURNAL_PATH === 'string' ? env.CI_GROK_JOURNAL_PATH : '';
-  const maxRequests = integer(env.CI_GROK_MAX_REQUESTS, 100000);
+  const maxRequests = integer(env.CI_GROK_MAX_REQUESTS, MAX_REQUESTS);
   const maxConcurrent = integer(env.CI_GROK_MAX_CONCURRENT, 100);
   const requestMicros = integer(env.CI_GROK_REQUEST_MAX_MICROUSD, 1000000000);
   const budgetMicros = integer(env.CI_GROK_BUDGET_MICROUSD, 1000000000000);
@@ -51,9 +54,44 @@ function syncDirectory(dir) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-// Each critical section reopens/replays the journal while holding the same
-// atomic filesystem lock. A crash leaves the lock in place: never steal it.
-function withJournal(file, fn) {
+function journalState(file) {
+  const stat = fs.lstatSync(file);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_BYTES) throw new Error('invalid journal file');
+  const raw = fs.readFileSync(file);
+  if (raw.length !== stat.size) throw new Error('journal changed');
+  const records = raw.reduce((count, byte) => count + (byte === 10 ? 1 : 0), 0);
+  if ((raw.length && raw[raw.length - 1] !== 10) || records > MAX_RECORDS) throw new Error('invalid journal size');
+  return { version: 1, dev: stat.dev, ino: stat.ino, bytes: raw.length, records,
+    hash: crypto.createHash('sha256').update(raw).digest('hex') };
+}
+
+function writeMarker(file, state, initial = false) {
+  const marker = `${file}.integrity`;
+  const tmp = initial ? marker : `${marker}.${crypto.randomUUID()}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(state));
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+  if (!initial) fs.renameSync(tmp, marker);
+  syncDirectory(path.dirname(file));
+}
+
+// Explicit provisioning only: never infer a new history for an existing ledger.
+function provisionGrokJournal(file) {
+  if (!path.isAbsolute(file) || path.resolve(file) !== file) throw new Error('invalid journal path');
+  return withLock(file, () => {
+    const state = journalState(file);
+    if (state.bytes !== 0) throw new Error('only a new empty journal can be provisioned');
+    const fd = fs.openSync(file, 'r');
+    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    writeMarker(file, state, true);
+  });
+}
+
+// The durable lock is also the reconciliation barrier. Never remove it on
+// any error after acquisition; successful unlock is deliberately the last I/O.
+function withLock(file, fn) {
   const dir = path.dirname(file);
   const lock = `${file}.lock`;
   if (fs.realpathSync(dir) !== dir) throw new Error('journal directory must be canonical');
@@ -67,17 +105,49 @@ function withJournal(file, fn) {
     }
     throw error;
   }
-  try {
-    syncDirectory(dir);
-    // Never let MemoryStore recreate a deleted journal and reset the budget
-    // or idempotency index. Provision the initial file separately.
-    const stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.nlink !== 1) throw new Error('invalid journal file');
-    return fn(new MemoryStore(file));
-  } finally {
-    fs.rmdirSync(lock);
-    syncDirectory(dir);
+  syncDirectory(dir);
+  const result = fn();
+  fs.rmdirSync(lock);
+  return result;
+}
+
+function checkMainJournal(file, state, mainJournal) {
+  // Standalone contacts have no orchestrator. Server-bound contacts always
+  // supply a resolver, even when the orchestrator's store is unavailable.
+  if (mainJournal === undefined) return;
+  const resolved = typeof mainJournal === 'function' ? mainJournal() : mainJournal;
+  const stores = Array.isArray(resolved) ? resolved : [resolved];
+  if (!stores.length) throw new Error('main journal identity unavailable');
+  const marker = fs.statSync(`${file}.integrity`);
+  const lock = fs.statSync(`${file}.lock`);
+  for (const store of stores) {
+    if (!store || typeof store.filePath !== 'string' || !store.filePath || !store.identity) throw new Error('main journal identity unavailable');
+    const current = fs.statSync(store.filePath);
+    if (!current.isFile() || current.dev !== store.identity.dev || current.ino !== store.identity.ino ||
+        [state, marker, lock].some(protectedFile => protectedFile.dev === current.dev && protectedFile.ino === current.ino)) {
+      throw new Error('main journal identity conflict');
+    }
   }
+}
+
+function withJournal(file, fn, mainJournal) {
+  return withLock(file, () => {
+    const before = journalState(file);
+    checkMainJournal(file, before, mainJournal);
+    const markerPath = `${file}.integrity`;
+    const markerStat = fs.lstatSync(markerPath);
+    if (!markerStat.isFile() || markerStat.nlink !== 1 || markerStat.size > 1024) throw new Error('invalid integrity marker');
+    const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    if (JSON.stringify(marker) !== JSON.stringify(before)) throw new Error('journal continuity lost');
+    const store = new MemoryStore(file);
+    const result = fn(store);
+    const after = journalState(file);
+    if (after.dev !== before.dev || after.ino !== before.ino || after.bytes < before.bytes ||
+        after.records < before.records) throw new Error('journal identity changed');
+    checkMainJournal(file, after, mainJournal);
+    if (JSON.stringify(after) !== JSON.stringify(before)) writeMarker(file, after);
+    return result;
+  });
 }
 
 function snapshots(store) {
@@ -95,7 +165,10 @@ function snapshots(store) {
 }
 
 function persist(store, task) {
-  store.append({ taskId: task.id, taskSnapshot: task });
+  const record = { taskId: task.id, taskSnapshot: task };
+  const state = journalState(store.filePath);
+  if (state.records >= MAX_RECORDS || state.bytes + Buffer.byteLength(JSON.stringify(record) + '\n') > MAX_BYTES) throw new Error('journal limit reached');
+  store.append(record);
 }
 
 function publicResult(task, key) {
@@ -108,8 +181,9 @@ function publicResult(task, key) {
 }
 
 class GrokContact {
-  constructor({ env = process.env, fetchImpl, registry = new CapabilityRegistry(), testOnlyAllowEphemeralJournal = false } = {}) {
+  constructor({ env = process.env, fetchImpl, registry = new CapabilityRegistry(), testOnlyAllowEphemeralJournal = false, mainJournal } = {}) {
     this.env = env;
+    this.mainJournal = mainJournal;
     // Internal test injection only; never sourced from environment or requests.
     this.testOnlyAllowEphemeralJournal = testOnlyAllowEphemeralJournal === true;
     this.adapter = new GrokAdapter({ fetchImpl });
@@ -121,12 +195,19 @@ class GrokContact {
     });
   }
 
+  bindMainJournal(resolver) {
+    if (typeof resolver !== 'function') throw new TypeError('main journal resolver required');
+    if (this.mainJournalBound) throw new Error('Grok contact already bound');
+    this.mainJournal = resolver;
+    this.mainJournalBound = true;
+  }
+
   status() {
     const config = configuration(this.env, this.testOnlyAllowEphemeralJournal);
     const status = { enabled: config.enabled, configured: config.configured, verified: false, scope: 'handshake' };
     if (!config.journalConfigured) return status;
     try {
-      const tasks = withJournal(config.journal, store => snapshots(store));
+      const tasks = withJournal(config.journal, store => snapshots(store), this.mainJournal);
       if (tasks.some(task => task.policy !== config.policy)) status.policy_conflict = true;
       else status.verified = tasks.some(task => task.status === 'verified');
     } catch {
@@ -137,9 +218,9 @@ class GrokContact {
 
   result(taskId) {
     const config = configuration(this.env, this.testOnlyAllowEphemeralJournal);
-    if (!config.journalConfigured || !ID_PATTERN.test(taskId || '')) return { status: 'blocked' };
+    if (!config.journalConfigured || typeof taskId !== 'string' || !ID_PATTERN.test(taskId)) return { status: 'blocked' };
     try {
-      return withJournal(config.journal, store => publicResult(snapshots(store).find(task => task.id === taskId.toLowerCase()), config.key)) || { status: 'not_found' };
+      return withJournal(config.journal, store => publicResult(snapshots(store).find(task => task.id === taskId.toLowerCase()), config.key), this.mainJournal) || { status: 'not_found' };
     } catch {
       return { status: 'blocked', reason: 'Journal unavailable; reconciliation required.' };
     }
@@ -152,7 +233,7 @@ class GrokContact {
         authorization?.authenticated !== true ||
         !evaluatePermission({ permissionLevel: PERMISSION_LEVELS.L4_EXTERNAL_API_WRITE },
           { externalApiWrite: authorization?.paidRequestAuthorized === true }).allowed ||
-        !ID_PATTERN.test(taskId || '')) return { status: 'blocked' };
+        typeof taskId !== 'string' || !ID_PATTERN.test(taskId)) return { status: 'blocked' };
 
     taskId = taskId.toLowerCase();
     let reserved;
@@ -172,7 +253,7 @@ class GrokContact {
         const task = { id: taskId, kind: 'grok-handshake', status: 'reserved', reservedMicros: config.requestMicros, nonce, policy: config.policy };
         persist(store, task);
         return { task };
-      });
+      }, this.mainJournal);
     } catch {
       return { status: 'blocked', reason: 'Journal unavailable; reconciliation required.' };
     }
@@ -195,7 +276,7 @@ class GrokContact {
             const latest = snapshots(store).find(item => item.id === task.id);
             if (!latest || latest.status !== 'reserved' || latest.nonce !== task.nonce) throw new Error('reservation changed');
             persist(store, settled);
-          });
+          }, this.mainJournal);
           break;
         } catch (error) {
           if (error.code !== 'CI_GROK_LOCK_BUSY' || Date.now() >= deadline) throw error;
@@ -209,4 +290,4 @@ class GrokContact {
   }
 }
 
-module.exports = { GrokContact };
+module.exports = { GrokContact, provisionGrokJournal };

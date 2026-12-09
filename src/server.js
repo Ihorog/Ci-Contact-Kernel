@@ -1,10 +1,11 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
-const { CiOrchestrator } = require('./ciOrchestrator');
+const fs = require('fs');
+const { CiOrchestrator, orchestratorMemoryFilePath } = require('./ciOrchestrator');
 const { proxyKeeneticMcp, statusKeeneticConfig } = require('./keeneticMcpGateway');
 const { createMemoryStore, createVodyanyiService } = require('./vodyanyi');
-const { createKernel } = require('./ci/kernel');
+const { createKernel, kernelMemoryFilePath } = require('./ci/kernel');
 const { GrokContact } = require('./grokContact');
 const { ControlPlaneRegistry } = require('./ci/registry');
 const { createNativeContactIntake } = require('./ci/nativeContactIntake');
@@ -128,13 +129,79 @@ function requireMaintainerAuth(env, rateLimiter) {
     : res.status(401).json({ error: 'Maintainer authentication required.' }));
 }
 
+// Resolve existing ancestors too, so nonexistent paths under symlinked
+// directories cannot evade the pre-construction collision check.
+function journalLocation(file) {
+  if (typeof file !== 'string' || !file) throw new Error('Journal identity unavailable');
+  const absolute = path.resolve(file);
+  let probe = absolute;
+  const missing = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(probe);
+      const resolved = path.join(real, ...missing.reverse());
+      let stat;
+      try { stat = fs.statSync(absolute); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      return { resolved, stat };
+    } catch (error) {
+      if (error.code !== 'ENOENT' || probe === path.dirname(probe)) throw error;
+      try {
+        if (fs.lstatSync(probe).isSymbolicLink()) throw new Error('Journal path unavailable');
+      } catch (statError) {
+        if (statError.code !== 'ENOENT') throw statError;
+      }
+      missing.push(path.basename(probe));
+      probe = path.dirname(probe);
+    }
+  }
+}
+
+function injectedJournalPath(store) {
+  if (!store || typeof store.filePath !== 'string' || !store.filePath || !store.identity) {
+    throw new Error('Journal identity unavailable');
+  }
+  const current = fs.statSync(store.filePath);
+  if (!current.isFile() || current.dev !== store.identity.dev || current.ino !== store.identity.ino) {
+    throw new Error('Journal identity unavailable');
+  }
+  return store.filePath;
+}
+
+function assertJournalIsolation(grokPaths, ciPaths) {
+  for (const grokPath of grokPaths) {
+    for (const protectedPath of [grokPath, `${grokPath}.integrity`, `${grokPath}.lock`]) {
+      const grok = journalLocation(protectedPath);
+      for (const ciPath of ciPaths) {
+        const ci = journalLocation(ciPath);
+        if (grok.resolved === ci.resolved ||
+            (grok.stat && ci.stat && grok.stat.dev === ci.stat.dev && grok.stat.ino === ci.stat.ino)) {
+          throw new Error('Grok and Ci journals must be separate');
+        }
+      }
+    }
+  }
+}
+
 function createApp(options = {}) {
-  const app = express();
-  const orchestrator = options.orchestrator || new CiOrchestrator(options);
-  const kernel = options.kernel || createKernel(options);
-  const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
   const runtimeEnv = options.env || process.env;
   const grok = options.grokContact || new GrokContact({ env: runtimeEnv, fetchImpl: options.grokFetchImpl });
+  if (!(grok instanceof GrokContact)) throw new TypeError('Invalid Grok contact');
+  const grokPaths = [...new Set([runtimeEnv.CI_GROK_JOURNAL_PATH, grok.env.CI_GROK_JOURNAL_PATH]
+    .filter(value => typeof value === 'string' && value.length))];
+  if (grokPaths.length) {
+    const ciPaths = [
+      options.orchestrator ? injectedJournalPath(options.orchestrator.memoryStore) : orchestratorMemoryFilePath(options),
+      options.kernel ? injectedJournalPath(options.kernel.memoryStore) : kernelMemoryFilePath(options),
+    ];
+    assertJournalIsolation(grokPaths, ciPaths);
+  }
+  const orchestrator = options.orchestrator || new CiOrchestrator(options);
+  const kernel = options.kernel || createKernel(options);
+  const app = express();
+  const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
+  // Resolve both actual current stores on every critical section.
+  grok.bindMainJournal(() => [orchestrator.memoryStore, kernel.memoryStore]);
   const controlPlaneRegistry = options.controlPlaneRegistry || new ControlPlaneRegistry();
   const admitNativeContact = createNativeContactIntake({orchestrator,registry:controlPlaneRegistry,env:runtimeEnv});
   const vodyanyi = options.vodyanyiService || createVodyanyiService({

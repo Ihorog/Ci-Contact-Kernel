@@ -229,7 +229,12 @@ class MemoryStore {
     if (!fs.existsSync(memoryFilePath)) {
       fs.writeFileSync(memoryFilePath, '');
     }
+    this.identity = fs.statSync(memoryFilePath);
     this.writeQueue = Promise.resolve();
+  }
+
+  get filePath() {
+    return this.memoryFilePath;
   }
 
   async append(record) {
@@ -273,11 +278,13 @@ const { MaintainerLoop } = require('./maintainerLoop');
 const { OperationsDigest } = require('./operationsDigest');
 const contracts = require('./contracts');
 
+function kernelMemoryFilePath(options = {}) {
+  return options.memoryFilePath || path.join(process.cwd(), 'data', 'ci-memory.jsonl');
+}
+
 function createKernel(options = {}) {
   const centers = createExecutionCenters();
-  const memoryStore = new MemoryStore(
-    options.memoryFilePath || path.join(process.cwd(), 'data', 'ci-memory.jsonl')
-  );
+  const memoryStore = new MemoryStore(kernelMemoryFilePath(options));
   const repoRegistry = options.repoRegistry || new RepoRegistry();
   const eventIntake = options.eventIntake || new EventIntake({ repoRegistry });
   const maintainerLoop = options.maintainerLoop || new MaintainerLoop({ repoRegistry, eventIntake });
@@ -352,6 +359,7 @@ function createKernel(options = {}) {
 
   return {
     handleSignal,
+    memoryStore,
     repoRegistry,
     eventIntake,
     maintainerLoop,
@@ -375,6 +383,7 @@ function createKernel(options = {}) {
 
 module.exports = {
   createKernel,
+  kernelMemoryFilePath,
   normalizeSignal,
   classifySignal,
   routeNode,

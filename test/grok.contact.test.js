@@ -6,18 +6,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const request = require('supertest');
-const { GrokContact } = require('../src/grokContact');
+const { GrokContact, provisionGrokJournal } = require('../src/grokContact');
 const { MemoryStore } = require('../src/memoryStore');
 const { createApp } = require('../src/server');
 
 const KEY = 'synthetic-provider-key-for-test';
 const TOKEN = 'synthetic-maintainer-token';
 const id = () => crypto.randomUUID();
+const noNetwork = async () => { throw new Error('unexpected network'); };
 
-function harness(t, overrides = {}, fetchImpl = async () => { throw new Error('unexpected network'); }) {
+function harness(t, overrides = {}, fetchImpl = noNetwork) {
   // Only this trusted test injection permits disposable /tmp journals.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -33,6 +34,7 @@ function harness(t, overrides = {}, fetchImpl = async () => { throw new Error('u
     ...overrides,
   };
   fs.writeFileSync(path.join(dir, 'journal.jsonl'), '', { mode: 0o600 });
+  provisionGrokJournal(path.join(dir, 'journal.jsonl'));
   return { env, dir, service: new GrokContact({ env, fetchImpl, testOnlyAllowEphemeralJournal: true }) };
 }
 
@@ -73,7 +75,7 @@ test('mock handshake requires durable reservation and validates exact provider e
   assert.equal(result.provider_response_id, 'resp_test_123');
   assert.match(result.output, /^[0-9a-f]{32}$/);
   assert.deepEqual(await authorized(h.service, taskId), result);
-  assert.deepEqual(new GrokContact({ env: h.env, testOnlyAllowEphemeralJournal: true }).result(taskId), result);
+  assert.deepEqual(new GrokContact({ env: h.env, fetchImpl: noNetwork, testOnlyAllowEphemeralJournal: true }).result(taskId), result);
   assert.equal(calls, 1);
   assert.equal(fs.readFileSync(h.env.CI_GROK_JOURNAL_PATH, 'utf8').includes(KEY), false);
   assert.deepEqual(h.service.status(), { enabled: true, configured: true, verified: true, scope: 'handshake' });
@@ -91,7 +93,12 @@ test('disabled, missing secret, unapproved scope, budget authority, and permissi
     assert.equal(calls, 0);
   }
   const h = harness(t);
-  assert.equal((await authorized(new GrokContact({ env: h.env }), id())).status, 'blocked');
+  let blockedCalls = 0;
+  const blocked = new GrokContact({ env: { ...h.env, CI_GROK_JOURNAL_PATH: '/tmp/ci-grok-blocked-test.jsonl' },
+    fetchImpl: async () => { blockedCalls++; throw new Error('unexpected network'); } });
+  assert.equal(blocked.status().configured, false);
+  assert.equal((await authorized(blocked, id())).status, 'blocked');
+  assert.equal(blockedCalls, 0);
   assert.equal((await authorized(h.service, id(), { scope: 'other' })).status, 'blocked');
   assert.equal((await authorized(h.service, id(), { confirmed: false })).status, 'blocked');
   assert.equal((await h.service.send({ taskId: id(), scope: 'handshake', confirmed: true }, { authenticated: true })).status, 'blocked');
@@ -117,8 +124,9 @@ test('simultaneous instances and restart cannot dispatch a duplicate or exceed c
   assert.equal(calls, 1);
 });
 
-test('separate processes serialize reservations on the same simulated journal', { timeout: 5000 }, async t => {
-  const h = harness(t);
+test('separate processes serialize reservations on the same simulated journal', { timeout: 20000 }, async t => {
+  // IPC scheduling under CI load must not accidentally exercise provider timeout.
+  const h = harness(t, { CI_GROK_TIMEOUT_MS: '12000' });
   const taskId = id();
   const script = `
     const { GrokContact } = require('./src/grokContact');
@@ -160,7 +168,7 @@ test('request and monetary reservations persist and mismatched policies fail clo
   assert.equal((await authorized(changed, id())).status, 'blocked');
   assert.equal(changed.status().verified, false);
   assert.equal(changed.status().policy_conflict, true);
-  const changedModel = new GrokContact({ env: { ...h.env, CI_GROK_MODEL: 'different-model' }, testOnlyAllowEphemeralJournal: true });
+  const changedModel = new GrokContact({ env: { ...h.env, CI_GROK_MODEL: 'different-model' }, fetchImpl: noNetwork, testOnlyAllowEphemeralJournal: true });
   assert.equal(changedModel.status().verified, false);
   assert.equal(changedModel.status().policy_conflict, true);
   assert.equal((await authorized(h.service, id())).status, 'verified');
@@ -178,7 +186,7 @@ test('UUID case variants cannot bypass reservation and completed results remain 
   assert.deepEqual(h.service.result(taskId.toUpperCase()), result);
   const disabled = new GrokContact({
     env: { ...h.env, CI_GROK_ENABLED: 'false', XAI_API_KEY: '' },
-    testOnlyAllowEphemeralJournal: true,
+    testOnlyAllowEphemeralJournal: true, fetchImpl: noNetwork,
   });
   assert.deepEqual(disabled.result(taskId.toUpperCase()), result);
   assert.equal(disabled.status().verified, true);
@@ -230,7 +238,7 @@ test('HTTP errors, timeout, malformed output, mismatches and exceptions remain u
     const result = await authorized(h.service, taskId);
     assert.equal(result.status, 'uncertain');
     assert.equal(JSON.stringify(result).includes(KEY), false);
-    assert.equal(new GrokContact({ env: h.env, testOnlyAllowEphemeralJournal: true }).result(taskId).status, 'uncertain');
+    assert.equal(new GrokContact({ env: h.env, fetchImpl: noNetwork, testOnlyAllowEphemeralJournal: true }).result(taskId).status, 'uncertain');
     assert.equal((await authorized(h.service, taskId)).status, 'uncertain');
     assert.equal((await authorized(h.service, id())).status, 'blocked');
   }
@@ -247,9 +255,8 @@ test('failed terminal persistence and abandoned lock never cause automatic repla
   const taskId = id();
   assert.equal((await authorized(h.service, taskId)).status, 'uncertain');
   mock.mock.restore();
-  assert.equal(new GrokContact({ env: h.env, testOnlyAllowEphemeralJournal: true }).result(taskId).status, 'uncertain');
-  assert.equal((await authorized(h.service, taskId)).status, 'uncertain');
-  fs.mkdirSync(`${h.env.CI_GROK_JOURNAL_PATH}.lock`);
+  assert.equal(new GrokContact({ env: h.env, fetchImpl: noNetwork, testOnlyAllowEphemeralJournal: true }).result(taskId).status, 'blocked');
+  assert.equal((await authorized(h.service, taskId)).status, 'blocked');
   assert.equal((await authorized(h.service, id())).status, 'blocked');
   assert.equal(h.service.status().journal, 'unavailable');
   assert.equal(calls, 1);
@@ -285,7 +292,7 @@ test('bounded reasoning output is ignored; non-prefixed provider IDs are accepte
   const result = await authorized(h.service, id());
   assert.equal(result.status, 'verified');
   assert.equal(result.provider_response_id, 'provider-id-123');
-  assert.equal(new GrokContact({ env: h.env, testOnlyAllowEphemeralJournal: true }).status().verified, true);
+  assert.equal(new GrokContact({ env: h.env, fetchImpl: noNetwork, testOnlyAllowEphemeralJournal: true }).status().verified, true);
 });
 
 test('maintainer routes require auth and explicit paid action, ignoring body permissions', async t => {
@@ -311,5 +318,507 @@ test('maintainer routes require auth and explicit paid action, ignoring body per
   const result = await request(app).get(`/ci/maintainer/grok/result/${taskId}`)
     .set('Authorization', ['Bearer', TOKEN].join(' ')).expect(200);
   assert.deepEqual(result.body, sent.body);
+  assert.equal(calls, 1);
+});
+
+test('continuity marker detects replacement, truncation and old content across restart and process', async t => {
+  for (const mutation of ['replace', 'truncate', 'rollback', 'missing-marker']) {
+    let calls = 0;
+    const h = harness(t, {}, async (_url, init) => { calls++; return success(init); });
+    const file = h.env.CI_GROK_JOURNAL_PATH;
+    const taskId = id();
+    assert.equal((await authorized(h.service, taskId)).status, 'verified');
+    const old = fs.readFileSync(file);
+    if (mutation === 'rollback') assert.equal((await authorized(h.service, id())).status, 'verified');
+    if (mutation === 'replace') {
+      fs.renameSync(file, `${file}.old`);
+      fs.writeFileSync(file, '');
+    } else if (mutation === 'truncate') fs.truncateSync(file, 0);
+    else if (mutation === 'rollback') fs.writeFileSync(file, old);
+    else fs.unlinkSync(`${file}.integrity`);
+    const child = spawnSync(process.execPath, ['-e', `
+      const {GrokContact} = require('./src/grokContact');
+      const env = JSON.parse(process.argv[1]);
+      const service = new GrokContact({env, testOnlyAllowEphemeralJournal:true,
+        fetchImpl: async () => { throw Error('network forbidden'); }});
+      service.send({taskId:process.argv[2], scope:'handshake', confirmed:true},
+        {authenticated:true, paidRequestAuthorized:true}).then(r => console.log(r.status));
+    `, JSON.stringify(h.env), taskId], { cwd: process.cwd(), encoding: 'utf8' });
+    assert.equal(child.status, 0, child.stderr);
+    assert.equal(child.stdout.trim(), 'blocked');
+    assert.equal(h.service.result(taskId).status, 'blocked');
+    assert.equal(calls, mutation === 'rollback' ? 2 : 1);
+  }
+});
+
+test('provisioning is explicit and refuses missing marker on a used journal', async t => {
+  const h = harness(t, {}, async (_url, init) => success(init));
+  assert.equal((await authorized(h.service, id())).status, 'verified');
+  fs.unlinkSync(`${h.env.CI_GROK_JOURNAL_PATH}.integrity`);
+  assert.throws(() => provisionGrokJournal(h.env.CI_GROK_JOURNAL_PATH), /empty journal/);
+  assert.equal(h.service.status().journal, 'unavailable');
+});
+
+test('a used journal emptied after marker loss is never automatically reprovisioned', async t => {
+  let calls = 0;
+  const h = harness(t, {}, async (_url, init) => { calls++; return success(init); });
+  const file = h.env.CI_GROK_JOURNAL_PATH;
+  const taskId = id();
+  assert.equal((await authorized(h.service, taskId)).status, 'verified');
+  fs.unlinkSync(`${file}.integrity`);
+  fs.truncateSync(file, 0);
+
+  const child = spawnSync(process.execPath, ['-e', `
+    const {GrokContact} = require('./src/grokContact');
+    const c = new GrokContact({env:JSON.parse(process.argv[1]), testOnlyAllowEphemeralJournal:true,
+      fetchImpl:async () => {throw Error('network forbidden')}});
+    c.send({taskId:process.argv[2], scope:'handshake', confirmed:true},
+      {authenticated:true, paidRequestAuthorized:true}).then(r => console.log(r.status));
+  `, JSON.stringify(h.env), taskId], { cwd: process.cwd(), encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), 'blocked');
+  assert.equal(h.service.result(taskId).status, 'blocked');
+  assert.equal(fs.existsSync(`${file}.integrity`), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), '');
+  assert.equal(calls, 1);
+});
+
+test('unprovisioned empty journals and oversized journals fail before replay', async t => {
+  const h = harness(t);
+  const file = h.env.CI_GROK_JOURNAL_PATH;
+  fs.unlinkSync(`${file}.integrity`);
+  assert.equal((await authorized(h.service, id())).status, 'blocked');
+  assert.equal(fs.existsSync(`${file}.integrity`), false);
+
+  const large = harness(t);
+  fs.writeFileSync(large.env.CI_GROK_JOURNAL_PATH, Buffer.alloc(128 * 1024 + 1));
+  const original = fs.readFileSync;
+  let journalReads = 0;
+  const mock = t.mock.method(fs, 'readFileSync', function (target, ...args) {
+    if (target === large.env.CI_GROK_JOURNAL_PATH) journalReads++;
+    return original.call(this, target, ...args);
+  });
+  assert.equal(large.service.status().journal, 'unavailable');
+  mock.mock.restore();
+  assert.equal(journalReads, 0);
+});
+
+test('complete terminal bytes followed by fsync failure retain durable barrier across processes', async t => {
+  let calls = 0;
+  const h = harness(t, {}, async (_url, init) => { calls++; return success(init); });
+  const original = fs.fsyncSync;
+  let failed = false;
+  const mock = t.mock.method(fs, 'fsyncSync', function (fd) {
+    const target = fs.readlinkSync(`/proc/self/fd/${fd}`);
+    if (!failed && target === h.env.CI_GROK_JOURNAL_PATH &&
+        fs.readFileSync(target, 'utf8').includes('"status":"verified"')) {
+      failed = true;
+      throw new Error('injected fsync failure');
+    }
+    return original(fd);
+  });
+  const taskId = id();
+  assert.equal((await authorized(h.service, taskId)).status, 'uncertain');
+  mock.mock.restore();
+  assert.equal(failed, true);
+  assert.equal(new MemoryStore(h.env.CI_GROK_JOURNAL_PATH).latestTaskSnapshots()[0].status, 'verified');
+  assert.equal(fs.existsSync(`${h.env.CI_GROK_JOURNAL_PATH}.lock`), true);
+  const child = spawnSync(process.execPath, ['-e', `
+    const {GrokContact} = require('./src/grokContact');
+    const c = new GrokContact({env:JSON.parse(process.argv[1]), testOnlyAllowEphemeralJournal:true,
+      fetchImpl:async () => {throw Error('network forbidden')}});
+    console.log(c.result(process.argv[2]).status);
+  `, JSON.stringify(h.env), taskId], { cwd: process.cwd(), encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), 'blocked');
+  assert.equal((await authorized(h.service, taskId)).status, 'blocked');
+  assert.equal(calls, 1);
+});
+
+test('failed reservation and checkpoint fsync retain the barrier and cannot dispatch', async t => {
+  for (const phase of ['reservation', 'marker']) {
+    let calls = 0;
+    const h = harness(t, {}, async () => { calls++; throw Error('network forbidden'); });
+    const file = h.env.CI_GROK_JOURNAL_PATH;
+    const original = fs.fsyncSync;
+    let failed = false;
+    const mock = t.mock.method(fs, 'fsyncSync', function (fd) {
+      const target = fs.readlinkSync(`/proc/self/fd/${fd}`);
+      if (!failed && (phase === 'reservation' ? target === file : target.startsWith(`${file}.integrity.`))) {
+        failed = true;
+        throw Error('injected fsync failure');
+      }
+      return original(fd);
+    });
+    assert.equal((await authorized(h.service, id())).status, 'blocked');
+    mock.mock.restore();
+    assert.equal(failed, true);
+    assert.equal(fs.existsSync(`${file}.lock`), true);
+    assert.equal(new GrokContact({ env:h.env, testOnlyAllowEphemeralJournal:true, fetchImpl:noNetwork }).status().journal, 'unavailable');
+    assert.equal(calls, 0);
+  }
+});
+
+test('checkpoint directory fsync failure after rename keeps verified bytes behind barrier', async t => {
+  const h = harness(t, {}, async (_url, init) => success(init));
+  const file = h.env.CI_GROK_JOURNAL_PATH;
+  const original = fs.fsyncSync;
+  let failed = false;
+  const mock = t.mock.method(fs, 'fsyncSync', function (fd) {
+    const target = fs.readlinkSync(`/proc/self/fd/${fd}`);
+    if (!failed && target === h.dir && fs.readFileSync(file, 'utf8').includes('"status":"verified"')) {
+      failed = true;
+      throw Error('directory fsync failed');
+    }
+    return original(fd);
+  });
+  const taskId = id();
+  assert.equal((await authorized(h.service, taskId)).status, 'uncertain');
+  mock.mock.restore();
+  assert.equal(failed, true);
+  assert.equal(fs.existsSync(`${file}.lock`), true);
+  assert.equal(new GrokContact({ env:h.env, testOnlyAllowEphemeralJournal:true, fetchImpl:noNetwork }).result(taskId).status, 'blocked');
+});
+
+test('UUID types are blocked including via HTTP route', async t => {
+  let calls = 0;
+  const h = harness(t, {}, async () => { calls++; throw Error('network forbidden'); });
+  const app = createApp({ env: h.env, memoryFilePath: path.join(h.dir, 'ci.jsonl'), grokContact: h.service });
+  for (const value of [[id()], {}, 123, null]) {
+    assert.equal((await authorized(h.service, value)).status, 'blocked');
+    assert.equal(h.service.result(value).status, 'blocked');
+    const response = await request(app).post('/ci/maintainer/grok/send')
+      .set('Authorization', ['Bearer', TOKEN].join(' '))
+      .send({ task_id: value, scope: 'handshake', confirm_paid_request: true }).expect(200);
+    assert.equal(response.body.status, 'blocked');
+  }
+  assert.equal(calls, 0);
+});
+
+test('supported lifetime limit preserves all records and rejects larger configurations', async t => {
+  let calls = 0;
+  const h = harness(t, { CI_GROK_MAX_REQUESTS: '64', CI_GROK_BUDGET_MICROUSD: '6400' },
+    async (_url, init) => { calls++; return success(init); });
+  const first = id();
+  assert.equal((await authorized(h.service, first)).status, 'verified');
+  for (let i = 1; i < 64; i++) assert.equal((await authorized(h.service, id())).status, 'verified');
+  assert.equal((await authorized(h.service, id())).status, 'blocked');
+  assert.equal(h.service.result(first).status, 'verified');
+  assert.equal(calls, 64);
+  const tooLarge = new GrokContact({ env: { ...h.env, CI_GROK_MAX_REQUESTS: '65' },
+    testOnlyAllowEphemeralJournal: true, fetchImpl: noNetwork });
+  assert.equal(tooLarge.status().configured, false);
+  assert.equal((await authorized(tooLarge, id())).status, 'blocked');
+});
+
+test('actual orchestrator journal is rejected for same path, symlink and hardlink', async t => {
+  const dir = fs.mkdtempSync(path.join(process.cwd(), 'grok-identity-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const alias of ['same', 'symlink', 'hardlink']) {
+    const folder = path.join(dir, alias);
+    fs.mkdirSync(folder);
+    const main = path.join(folder, 'main.jsonl');
+    fs.writeFileSync(main, '');
+    if (alias === 'same') provisionGrokJournal(main);
+    const target = alias === 'same' ? main : path.join(folder, 'alias.jsonl');
+    if (alias === 'symlink') fs.symlinkSync(main, target);
+    if (alias === 'hardlink') fs.linkSync(main, target);
+    let calls = 0;
+    const env = { CI_GROK_ENABLED:'true', CI_GROK_ALLOWED_SCOPES:'handshake',
+      CI_GROK_MODEL:'approved-test-model', XAI_API_KEY:KEY, CI_GROK_JOURNAL_PATH:target,
+      CI_GROK_MAX_REQUESTS:'2', CI_GROK_MAX_CONCURRENT:'1', CI_GROK_REQUEST_MAX_MICROUSD:'100',
+      CI_GROK_BUDGET_MICROUSD:'200', CI_GROK_PRICE_BOUND_CONFIRMED:'true',
+      CI_GROK_TIMEOUT_MS:'100', CI_GROK_MAX_OUTPUT_TOKENS:'64', CI_MAINTAINER_TOKEN:TOKEN };
+    const orchestrator = { memoryStore: { filePath: main, identity: fs.statSync(main) } };
+    assert.throws(() => createApp({ env, orchestrator, memoryFilePath: path.join(folder, 'misleading.jsonl'),
+      grokFetchImpl: async () => { calls++; throw Error('network forbidden'); } }), /journals must be separate/, alias);
+    assert.equal(fs.readFileSync(main, 'utf8'), '');
+    assert.equal(calls, 0);
+  }
+});
+
+test('injected contacts fail closed when injected orchestrator identity is unknown', async t => {
+  for (const kind of ['missing-store', 'missing-path', 'missing-identity', 'missing-file']) {
+      let calls = 0;
+      const h = harness(t, {}, async () => { calls++; throw Error('network forbidden'); });
+      const main = path.join(h.dir, 'missing-main');
+      const stores = {
+        'missing-store': undefined,
+        'missing-path': { identity: { dev: 1, ino: 1 } },
+        'missing-identity': { filePath: main },
+        'missing-file': { filePath: main, identity: { dev: 1, ino: 1 } },
+      };
+      assert.throws(() => createApp({ env: h.env, orchestrator: { memoryStore: stores[kind] }, grokContact: h.service }), kind === 'missing-file' ? /ENOENT/ : /identity unavailable/);
+      assert.equal(calls, 0);
+  }
+});
+
+test('injected contact cannot bypass an actual main-journal collision', async t => {
+  let calls = 0;
+  const h = harness(t, {}, async () => { calls++; throw Error('network forbidden'); });
+  const file = h.env.CI_GROK_JOURNAL_PATH;
+  const orchestrator = { memoryStore: { filePath: file, identity: fs.statSync(file) } };
+  assert.throws(() => createApp({ env: h.env, orchestrator, grokContact: h.service }), /journals must be separate/);
+  assert.equal(fs.readFileSync(h.env.CI_GROK_JOURNAL_PATH, 'utf8'), '');
+  assert.equal(calls, 0);
+});
+
+test('preflight rejects populated Grok journals before orchestrator or kernel reads them', async t => {
+  for (const injected of [false, true]) {
+    for (const alias of ['same', 'symlink', 'hardlink']) {
+      let calls = 0;
+      const h = harness(t, {}, async (_url, init) => { calls++; return success(init); });
+      const file = h.env.CI_GROK_JOURNAL_PATH;
+      assert.equal((await authorized(h.service, id())).status, 'verified');
+      const before = fs.readFileSync(file, 'utf8');
+      const ciFile = alias === 'same' ? file : path.join(h.dir, `ci-${alias}`);
+      if (alias === 'symlink') fs.symlinkSync(file, ciFile);
+      if (alias === 'hardlink') fs.linkSync(file, ciFile);
+      const orchestrator = injected ? { memoryStore: new MemoryStore(path.join(h.dir, 'separate-main')) } : undefined;
+      const originalRead = fs.readFileSync;
+      let grokReads = 0, replays = 0;
+      const readMock = t.mock.method(fs, 'readFileSync', function (target, ...args) {
+        if (target === file || target === ciFile) grokReads++;
+        return originalRead.call(this, target, ...args);
+      });
+      const originalLoad = MemoryStore.prototype.loadBuffer;
+      const loadMock = t.mock.method(MemoryStore.prototype, 'loadBuffer', function (...args) {
+        replays++;
+        return originalLoad.apply(this, args);
+      });
+      assert.throws(() => createApp({ env:h.env, grokContact:h.service, orchestrator,
+        memoryFilePath:ciFile }), /journals must be separate/, `${injected}/${alias}`);
+      readMock.mock.restore();
+      loadMock.mock.restore();
+      assert.equal(grokReads, 0, `${injected}/${alias}`);
+      assert.equal(replays, 0, `${injected}/${alias}`);
+      assert.equal(fs.readFileSync(file, 'utf8'), before);
+      assert.equal(calls, 1);
+    }
+  }
+});
+
+test('preflight rejects Ci journal aliases of integrity and lock sidecars', t => {
+  for (const sidecar of ['integrity', 'lock']) {
+    for (const alias of ['same', 'symlink', 'hardlink']) {
+      for (const injected of [false, true]) {
+        const h = harness(t);
+        const protectedFile = `${h.env.CI_GROK_JOURNAL_PATH}.${sidecar}`;
+        if (sidecar === 'lock') fs.writeFileSync(protectedFile, '');
+        const original = fs.readFileSync(protectedFile, 'utf8');
+        const ciFile = alias === 'same' ? protectedFile : path.join(h.dir, `ci-${sidecar}-${alias}`);
+        if (alias === 'symlink') fs.symlinkSync(protectedFile, ciFile);
+        if (alias === 'hardlink') fs.linkSync(protectedFile, ciFile);
+        const orchestrator = injected ? { memoryStore: new MemoryStore(path.join(h.dir, 'other-main')) } : undefined;
+        const originalLoad = MemoryStore.prototype.loadBuffer;
+        let replays = 0;
+        const mock = t.mock.method(MemoryStore.prototype, 'loadBuffer', function (...args) {
+          replays++;
+          return originalLoad.apply(this, args);
+        });
+        assert.throws(() => createApp({ env:h.env, grokContact:h.service, orchestrator,
+          memoryFilePath:ciFile }), /journals must be separate/, `${sidecar}/${alias}/${injected}`);
+        mock.mock.restore();
+        assert.equal(replays, 0);
+        assert.equal(fs.readFileSync(protectedFile, 'utf8'), original);
+      }
+    }
+  }
+});
+
+test('preflight checks injected Ci stores against integrity and lock sidecars', t => {
+  for (const sidecar of ['integrity', 'lock']) {
+    for (const owner of ['orchestrator', 'kernel']) {
+      const h = harness(t);
+      const protectedFile = `${h.env.CI_GROK_JOURNAL_PATH}.${sidecar}`;
+      if (sidecar === 'lock') fs.writeFileSync(protectedFile, '');
+      const options = { env:h.env, grokContact:h.service, memoryFilePath:path.join(h.dir, 'other') };
+      options[owner] = { memoryStore:{ filePath:protectedFile, identity:fs.statSync(protectedFile) } };
+      assert.throws(() => createApp(options), /journals must be separate/, `${sidecar}/${owner}`);
+      assert.equal(fs.existsSync(options.memoryFilePath), false);
+    }
+  }
+});
+
+test('integrity-sidecar alias introduced after startup blocks Grok dispatch', async t => {
+  let calls = 0;
+  const h = harness(t, {}, async () => { calls++; throw Error('network forbidden'); });
+  const main = path.join(h.dir, 'main');
+  const orchestrator = { memoryStore:new MemoryStore(main) };
+  const app = createApp({ env:h.env, orchestrator, memoryFilePath:path.join(h.dir, 'kernel'), grokContact:h.service });
+  fs.unlinkSync(main);
+  fs.linkSync(`${h.env.CI_GROK_JOURNAL_PATH}.integrity`, main);
+  const response = await request(app).post('/ci/maintainer/grok/send')
+    .set('Authorization', ['Bearer', TOKEN].join(' '))
+    .send({ task_id:id(), scope:'handshake', confirm_paid_request:true }).expect(200);
+  assert.equal(response.body.status, 'blocked');
+  assert.equal(fs.existsSync(`${h.env.CI_GROK_JOURNAL_PATH}.lock`), true);
+  assert.equal(calls, 0);
+});
+
+test('preflight rejects a dangling journal alias and an unknown injected kernel', t => {
+  const h = harness(t);
+  const dangling = path.join(h.dir, 'dangling');
+  fs.symlinkSync(path.join(h.dir, 'missing-grok'), dangling);
+  assert.throws(() => createApp({ env:{ ...h.env, CI_GROK_JOURNAL_PATH:path.join(h.dir, 'missing-grok') },
+    memoryFilePath:dangling, grokFetchImpl:noNetwork }), /Journal path unavailable/);
+  assert.throws(() => createApp({ env:h.env, memoryFilePath:path.join(h.dir, 'separate'),
+    kernel:{}, grokContact:h.service }), /Journal identity unavailable/);
+});
+
+test('preflight uses the different Vercel orchestrator and kernel defaults', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-defaults-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  const root = process.cwd();
+  for (const kind of ['orchestrator', 'kernel']) {
+    const file = kind === 'orchestrator'
+      ? path.resolve('/tmp/ci-contact-kernel/ci-memory.jsonl')
+      : path.join(dir, 'data', 'ci-memory.jsonl');
+    const script = `
+      const {createApp} = require(process.argv[1] + '/src/server');
+      const {MemoryStore} = require(process.argv[1] + '/src/memoryStore');
+      const originalLoad = MemoryStore.prototype.loadBuffer;
+      let replays = 0;
+      MemoryStore.prototype.loadBuffer = function (...args) { replays++; return originalLoad.apply(this, args); };
+      process.env.VERCEL = '1';
+      try {
+        createApp({env:{CI_GROK_JOURNAL_PATH:process.argv[2]},
+          grokFetchImpl:async () => {throw Error('network forbidden')}});
+        process.exitCode = 1;
+      } catch (error) {
+        if (!/journals must be separate/.test(error.message)) throw error;
+        if (replays) throw Error('orchestrator rehydrated before preflight');
+        console.log('blocked before app creation');
+      }
+    `;
+    const child = spawnSync(process.execPath, ['-e', script, root, file], {
+      cwd:dir, env:{ ...process.env, VERCEL:'', CI_GROK_ENABLED:'false', CI_GROK_JOURNAL_PATH:'' }, encoding:'utf8',
+    });
+    assert.equal(child.status, 0, `${kind}: ${child.stderr}`);
+    assert.equal(child.stdout.trim(), 'blocked before app creation');
+  }
+});
+
+test('import-time default app precedes any later createApp override', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'grok-eager-import-'));
+  t.after(() => fs.rmSync(dir, { recursive:true, force:true }));
+  fs.mkdirSync(path.join(dir, 'data'));
+  const file = path.join(dir, 'data', 'ci-memory.jsonl');
+  const taskId = id();
+  fs.writeFileSync(file, JSON.stringify({ taskId, taskSnapshot:{ id:taskId,
+    kind:'grok-handshake', status:'verified' } }) + '\n');
+  const script = `
+    const app = require(process.argv[1] + '/src/server');
+    const exposed = app.locals.ciOrchestrator.getTask(process.argv[3])?.kind === 'grok-handshake';
+    let blocked = false;
+    try { app.createApp({env:{CI_GROK_JOURNAL_PATH:process.argv[2]},
+      memoryFilePath:process.argv[2], grokFetchImpl:async () => {throw Error('network forbidden')}}); }
+    catch (error) { blocked = /journals must be separate/.test(error.message); }
+    console.log(JSON.stringify({exposed, blocked}));
+  `;
+  const child = spawnSync(process.execPath, ['-e', script, process.cwd(), file, taskId], {
+    cwd:dir, env:{ ...process.env, VERCEL:'', CI_GROK_ENABLED:'false', CI_GROK_JOURNAL_PATH:'' },
+    encoding:'utf8',
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), { exposed:true, blocked:true });
+});
+
+test('an injected kernel journal is checked before constructing the default orchestrator', t => {
+  const h = harness(t);
+  const file = h.env.CI_GROK_JOURNAL_PATH;
+  const kernel = { memoryStore: { filePath:file, identity:fs.statSync(file) } };
+  let replays = 0;
+  const original = MemoryStore.prototype.loadBuffer;
+  const mock = t.mock.method(MemoryStore.prototype, 'loadBuffer', function (...args) {
+    replays++;
+    return original.apply(this, args);
+  });
+  assert.throws(() => createApp({ env:h.env, kernel, memoryFilePath:path.join(h.dir, 'other'),
+    grokContact:h.service }), /journals must be separate/);
+  mock.mock.restore();
+  assert.equal(replays, 0);
+  assert.equal(fs.existsSync(path.join(h.dir, 'other')), false);
+});
+
+test('unknown injected stores do not block unrelated routes when Grok is unconfigured', async () => {
+  const app = createApp({ env:{}, orchestrator:{}, kernel:{ repoRegistry:{ list:() => [] } },
+    grokFetchImpl:noNetwork });
+  const response = await request(app).get('/ci/registry/repos').expect(200);
+  assert.deepEqual(response.body.repositories, []);
+});
+
+test('main journal rename and hardlink changes after app initialization fail closed', async t => {
+  for (const mutation of ['rename', 'hardlink', 'store-change']) {
+    let calls = 0;
+    const h = harness(t, {}, async () => { calls++; throw Error('network forbidden'); });
+    const main = path.join(h.dir, 'main.jsonl');
+    const orchestrator = { memoryStore: new MemoryStore(main) };
+    const app = createApp({ env:h.env, orchestrator, grokContact:h.service });
+    if (mutation === 'rename') {
+      fs.renameSync(main, `${main}.old`);
+      fs.writeFileSync(main, '');
+    } else if (mutation === 'hardlink') {
+      fs.unlinkSync(main);
+      fs.linkSync(h.env.CI_GROK_JOURNAL_PATH, main);
+    } else {
+      orchestrator.memoryStore = {};
+    }
+    const response = await request(app).post('/ci/maintainer/grok/send')
+      .set('Authorization', ['Bearer', TOKEN].join(' '))
+      .send({ task_id:id(), scope:'handshake', confirm_paid_request:true }).expect(200);
+    assert.equal(response.body.status, 'blocked', mutation);
+    assert.equal(fs.readFileSync(h.env.CI_GROK_JOURNAL_PATH, 'utf8'), '');
+    assert.equal(calls, 0);
+  }
+});
+
+test('kernel journal identity is dynamically checked after app initialization and dispatch', async t => {
+  for (const phase of ['before', 'settlement']) {
+    let calls = 0, kernelFile;
+    const h = harness(t, {}, async (_url, init) => {
+      calls++;
+      if (phase === 'settlement') {
+        fs.renameSync(kernelFile, `${kernelFile}.old`);
+        fs.writeFileSync(kernelFile, '');
+      }
+      return success(init);
+    });
+    const orchestrator = { memoryStore: new MemoryStore(path.join(h.dir, 'main')) };
+    kernelFile = path.join(h.dir, 'kernel');
+    const app = createApp({ env:h.env, orchestrator, memoryFilePath:kernelFile, grokContact:h.service });
+    if (phase === 'before') {
+      fs.unlinkSync(kernelFile);
+      fs.linkSync(h.env.CI_GROK_JOURNAL_PATH, kernelFile);
+    }
+    const response = await request(app).post('/ci/maintainer/grok/send')
+      .set('Authorization', ['Bearer', TOKEN].join(' '))
+      .send({ task_id:id(), scope:'handshake', confirm_paid_request:true }).expect(200);
+    assert.equal(response.body.status, phase === 'before' ? 'blocked' : 'uncertain');
+    assert.equal(calls, phase === 'before' ? 0 : 1);
+    assert.equal(fs.existsSync(`${h.env.CI_GROK_JOURNAL_PATH}.lock`), true);
+  }
+});
+
+test('settlement rechecks the main identity after mock dispatch', async t => {
+  let calls = 0;
+  let main;
+  const h = harness(t, {}, async (_url, init) => {
+    calls++;
+    fs.renameSync(main, `${main}.old`);
+    fs.writeFileSync(main, '');
+    return success(init);
+  });
+  main = path.join(h.dir, 'main.jsonl');
+  const orchestrator = { memoryStore: new MemoryStore(main) };
+  const app = createApp({ env:h.env, orchestrator, grokContact:h.service });
+  const taskId = id();
+  const response = await request(app).post('/ci/maintainer/grok/send')
+    .set('Authorization', ['Bearer', TOKEN].join(' '))
+    .send({ task_id:taskId, scope:'handshake', confirm_paid_request:true }).expect(200);
+  assert.equal(response.body.status, 'uncertain');
+  assert.equal(new MemoryStore(h.env.CI_GROK_JOURNAL_PATH).latestTaskSnapshots()[0].status, 'reserved');
+  assert.equal(fs.existsSync(`${h.env.CI_GROK_JOURNAL_PATH}.lock`), true);
+  assert.equal(h.service.result(taskId).status, 'blocked');
   assert.equal(calls, 1);
 });

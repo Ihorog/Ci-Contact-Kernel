@@ -214,6 +214,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             return binding;
         }
 
+        try {
+            binding.put("local_operation_id", operationId);
+        } catch (Exception ignored) { }
+
         ContentValues values = new ContentValues();
         values.put("updated_at_ms", System.currentTimeMillis());
         values.put(

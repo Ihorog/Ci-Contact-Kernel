@@ -116,3 +116,46 @@ test('generic registration and returned candidate references cannot overwrite or
   assert.equal(JSON.stringify(registry.get(id)), before);
   assert.equal(registry.findByName('alpha',id).id,id);
 });
+
+test('candidate journal record round trips into the same inactive identity under current grants', () => {
+  const original = new ControlPlaneRegistry();
+  const a = original.registerNativeContact(manifest('alpha'), binding('alpha'), at);
+  const b = original.registerNativeContact(manifest('beta'), binding('beta'), at);
+  const records = JSON.parse(JSON.stringify([a,b].map(r => original.nativeContactRecord(r.id))));
+  const restarted = new ControlPlaneRegistry();
+  for (const record of records) {
+    const grant = binding(record.manifest.operatorId);
+    const result = restarted.restoreNativeContact(record, grant, at);
+    assert.equal(result.accepted, true);
+    assert.equal(result.id, record.id);
+    assert.equal(result.hash, record.hash);
+    assert.equal(result.eligible, false);
+    assert.equal(restarted.get(record.id).desired_status, 'inactive');
+    assert.equal(restarted.get(record.id).observed_status, 'unverified');
+    assert.deepEqual(restarted.get(record.id).permissions, []);
+    assert.equal(restarted.restoreNativeContact(record, grant, at).changed, false);
+  }
+  assert.equal(restarted.list().length, 2);
+  assert.equal(original.nativeContactRecord('missing'), null);
+  records[0].manifest.ports[0].id = 'changed';
+  assert.equal(original.nativeContactRecord(a.id).manifest.ports[0].id, 'CI.IMAGE');
+});
+
+test('candidate replay rejects altered records, stale or revoked grants, and spoofing before mutation', () => {
+  const original = new ControlPlaneRegistry();
+  const a = original.registerNativeContact(manifest('alpha'), binding('alpha'), at);
+  const record = original.nativeContactRecord(a.id);
+  const restarted = new ControlPlaneRegistry();
+  for (const [input, grant, time, reason] of [
+    [{...record, hash:'0'.repeat(64)}, binding('alpha'), at, 'CANDIDATE_RECORD_MISMATCH'],
+    [{...record, id:'native-contact:'+'0'.repeat(64)}, binding('alpha'), at, 'CANDIDATE_RECORD_MISMATCH'],
+    [{...record, provider:'beta'}, binding('alpha'), at, 'CANDIDATE_RECORD_MISMATCH'],
+    [{...record, manifest:{...record.manifest, manifestVersion:'2'}}, binding('alpha'), at, 'CANDIDATE_RECORD_MISMATCH'],
+    [{...record, eligible:true}, binding('alpha'), at, 'INVALID_CANDIDATE_RECORD'],
+    [record, {...binding('alpha'), allowRegistration:false}, at, 'UNAUTHORIZED'],
+    [record, binding('beta'), at, 'IDENTITY_MISMATCH'],
+    [record, {...binding('alpha'), ports:[]}, at, 'UNBOUND_PORT'],
+    [record, binding('alpha'), Date.parse(record.manifest.expiresAt), 'EXPIRED_OR_INVALID']
+  ]) assert.deepEqual(restarted.restoreNativeContact(input,grant,time), {accepted:false,reason});
+  assert.equal(restarted.list().length,0);
+});

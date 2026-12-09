@@ -117,6 +117,42 @@ class ControlPlaneRegistry {
    * transport, grant permissions, or verify a live contact.
    */
   registerNativeContact(declaration, binding, at = Date.now()) {
+    return this.#registerNativeContact(declaration, binding, at);
+  }
+
+  /**
+   * Canonical, secret-free candidate record for the existing durable journal.
+   * Export is not a durable write and must not be treated as a receipt.
+   */
+  nativeContactRecord(id) {
+    const unit = this.get(id);
+    if (!isNativeContactCandidate(unit)) return null;
+    const { manifest, hash } = unit.metadata.nativeContact;
+    return JSON.parse(JSON.stringify({
+      schema: 'ci.native-contact.candidate/v1', id: unit.id,
+      provider: unit.provider, hash, manifest
+    }));
+  }
+
+  /**
+   * Replay one previously persisted record from a trusted journal, using
+   * the CURRENT authoritative binding (not permissions in the journal).
+   * Replay never verifies, activates, or executes the contact. A mismatch
+   * must be rejected before mutating either registry index.
+   */
+  restoreNativeContact(record, binding, at = Date.now()) {
+    if (!record || typeof record !== 'object' || Array.isArray(record) ||
+        Object.keys(record).sort().join(',') !== 'hash,id,manifest,provider,schema' ||
+        record.schema !== 'ci.native-contact.candidate/v1' ||
+        typeof record.id !== 'string' || typeof record.hash !== 'string' ||
+        !/^native-contact:[a-f0-9]{64}$/.test(record.id) ||
+        !/^[a-f0-9]{64}$/.test(record.hash)) {
+      return { accepted: false, reason: 'INVALID_CANDIDATE_RECORD' };
+    }
+    return this.#registerNativeContact(record.manifest, binding, at, record);
+  }
+
+  #registerNativeContact(declaration, binding, at, persisted = null) {
     const reject = (reason) => ({ accepted: false, reason });
     const token = (value) => typeof value === 'string' &&
       /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
@@ -167,6 +203,8 @@ class ControlPlaneRegistry {
     const digest = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
     const id = 'native-contact:' + digest([binding.operatorId, declaration.contactId]);
     const hash = digest(manifest);
+    if (persisted && (persisted.id !== id || persisted.hash !== hash ||
+        persisted.provider !== binding.provider)) return reject('CANDIDATE_RECORD_MISMATCH');
     const old = this.get(id);
     if (old) {
       if (old.owner_ref !== binding.operatorId || old.provider !== binding.provider ||

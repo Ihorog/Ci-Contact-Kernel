@@ -70,6 +70,20 @@ function createUnit(fields = {}) {
   };
 }
 
+// Reserved identity namespace: candidate contacts are not ordinary service units.
+// Until an independent verifier is implemented, generic updates cannot promote them.
+function isNativeContactCandidate(unit) {
+  return typeof unit?.id === 'string' && unit.id.startsWith('native-contact:');
+}
+
+function freezeCandidate(value) {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeCandidate(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 class ControlPlaneRegistry {
   constructor() {
     /** @type {Map<string, object>} id → unit */
@@ -82,10 +96,127 @@ class ControlPlaneRegistry {
    * Register a new managed unit.  Returns the created unit.
    */
   register(fields = {}) {
-    const unit = createUnit(fields);
+    if (isNativeContactCandidate(fields) ||
+        (typeof fields.name === 'string' && fields.name.startsWith('native-contact:'))) {
+      throw new Error('Native contact identity is reserved for registerNativeContact.');
+    }
+    return this.#insert(createUnit(fields));
+  }
+
+  #insert(unit) {
     this._units.set(unit.id, unit);
     this._index.set(`${unit.provider}:${unit.name}`, unit.id);
     return unit;
+  }
+
+
+  /**
+   * CI-MIXER-001: accept an operator-native contact as an INACTIVE candidate.
+   * binding is constructed by the existing trusted ingress, never from the
+   * declaration body. This method does not authenticate requests, execute a
+   * transport, grant permissions, or verify a live contact.
+   */
+  registerNativeContact(declaration, binding, at = Date.now()) {
+    return this.#registerNativeContact(declaration, binding, at);
+  }
+
+  /**
+   * Canonical, secret-free candidate record for the existing durable journal.
+   * Export is not a durable write and must not be treated as a receipt.
+   */
+  nativeContactRecord(id) {
+    const unit = this.get(id);
+    if (!isNativeContactCandidate(unit)) return null;
+    const { manifest, hash } = unit.metadata.nativeContact;
+    return JSON.parse(JSON.stringify({
+      schema: 'ci.native-contact.candidate/v1', id: unit.id,
+      provider: unit.provider, hash, manifest
+    }));
+  }
+
+  /**
+   * Replay one previously persisted record from a trusted journal, using
+   * the CURRENT authoritative binding (not permissions in the journal).
+   * Replay never verifies, activates, or executes the contact. A mismatch
+   * must be rejected before mutating either registry index.
+   */
+  restoreNativeContact(record, binding, at = Date.now()) {
+    if (!record || typeof record !== 'object' || Array.isArray(record) ||
+        Object.keys(record).sort().join(',') !== 'hash,id,manifest,provider,schema' ||
+        record.schema !== 'ci.native-contact.candidate/v1' ||
+        typeof record.id !== 'string' || typeof record.hash !== 'string' ||
+        !/^native-contact:[a-f0-9]{64}$/.test(record.id) ||
+        !/^[a-f0-9]{64}$/.test(record.hash)) {
+      return { accepted: false, reason: 'INVALID_CANDIDATE_RECORD' };
+    }
+    return this.#registerNativeContact(record.manifest, binding, at, record);
+  }
+
+  #registerNativeContact(declaration, binding, at, persisted = null) {
+    const reject = (reason) => ({ accepted: false, reason });
+    const token = (value) => typeof value === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+    if (!binding || binding.authenticated !== true ||
+        binding.allowRegistration !== true || !token(binding.operatorId) ||
+        !token(binding.provider)) return reject('UNAUTHORIZED');
+    const fields = ['operatorId', 'contactId', 'manifestVersion', 'ports',
+      'transportRef', 'returnRef', 'resourceRef', 'evidenceRef', 'expiresAt'];
+    if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration) ||
+        Object.keys(declaration).some((key) => !fields.includes(key))) {
+      return reject('INVALID_DECLARATION');
+    }
+    if (declaration.operatorId !== binding.operatorId) return reject('IDENTITY_MISMATCH');
+    for (const key of fields.filter((key) => key !== 'ports' && key !== 'expiresAt')) {
+      if (!token(declaration[key])) return reject('INVALID_REFERENCE');
+    }
+    for (const key of ['transportRef', 'returnRef', 'resourceRef', 'evidenceRef']) {
+      if (!Array.isArray(binding[key + 's']) || !binding[key + 's'].includes(declaration[key])) {
+        return reject('UNBOUND_REFERENCE');
+      }
+    }
+    const expires = Date.parse(declaration.expiresAt);
+    if (typeof declaration.expiresAt !== 'string' || !Number.isFinite(at) ||
+        !Number.isFinite(expires) || expires <= at ||
+        new Date(expires).toISOString() !== declaration.expiresAt) return reject('EXPIRED_OR_INVALID');
+    if (!Array.isArray(declaration.ports) || !declaration.ports.length ||
+        declaration.ports.length > 32 || !Array.isArray(binding.ports)) return reject('INVALID_PORTS');
+    const ports = [];
+    const seen = new Set();
+    for (const port of declaration.ports) {
+      if (!port || typeof port !== 'object' || Array.isArray(port) ||
+          Object.keys(port).some((key) => !['id', 'contractVersion'].includes(key)) ||
+          !token(port.id) || !token(port.contractVersion) || seen.has(port.id)) {
+        return reject('INVALID_PORTS');
+      }
+      if (!binding.ports.some((p) => p.id === port.id && p.contractVersion === port.contractVersion)) {
+        return reject('UNBOUND_PORT');
+      }
+      seen.add(port.id);
+      ports.push({ id: port.id, contractVersion: port.contractVersion });
+    }
+    ports.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const manifest = { operatorId: binding.operatorId, contactId: declaration.contactId,
+      manifestVersion: declaration.manifestVersion, ports,
+      transportRef: declaration.transportRef, returnRef: declaration.returnRef,
+      resourceRef: declaration.resourceRef, evidenceRef: declaration.evidenceRef,
+      expiresAt: declaration.expiresAt };
+    const digest = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const id = 'native-contact:' + digest([binding.operatorId, declaration.contactId]);
+    const hash = digest(manifest);
+    if (persisted && (persisted.id !== id || persisted.hash !== hash ||
+        persisted.provider !== binding.provider)) return reject('CANDIDATE_RECORD_MISMATCH');
+    const old = this.get(id);
+    if (old) {
+      if (old.owner_ref !== binding.operatorId || old.provider !== binding.provider ||
+          old.metadata?.nativeContact?.hash !== hash) return reject('CONTACT_CONFLICT');
+      return { accepted: true, id, hash, state: 'CANDIDATE', changed: false, eligible: false };
+    }
+    if (this.findByName(binding.provider, id)) return reject('CONTACT_CONFLICT');
+    this.#insert(freezeCandidate(createUnit({ id, type: 'service', name: id, provider: binding.provider,
+      owner_ref: binding.operatorId, observed_status: 'unverified', desired_status: 'inactive',
+      approval_class: 'read_only', auth_method: 'none', scopes: [], permissions: [],
+      expires_at: manifest.expiresAt, metadata: { nativeContact: { manifest, hash, state: 'CANDIDATE' } } })));
+    return { accepted: true, id, hash, state: 'CANDIDATE', changed: true, eligible: false };
   }
 
   /**
@@ -94,7 +225,7 @@ class ControlPlaneRegistry {
    */
   updateObserved(id, observedFields = {}) {
     const unit = this._units.get(id);
-    if (!unit) return null;
+    if (!unit || isNativeContactCandidate(unit)) return null;
     const allowed = ['observed_status', 'last_verified_at', 'drift_status', 'metadata'];
     for (const key of allowed) {
       if (key in observedFields) {
@@ -110,7 +241,7 @@ class ControlPlaneRegistry {
    */
   updateDesired(id, desiredFields = {}) {
     const unit = this._units.get(id);
-    if (!unit) return null;
+    if (!unit || isNativeContactCandidate(unit)) return null;
     const allowed = ['desired_status', 'scopes', 'permissions', 'approval_class', 'expires_at', 'rotation_due_at'];
     for (const key of allowed) {
       if (key in desiredFields) {
@@ -159,4 +290,4 @@ class ControlPlaneRegistry {
   }
 }
 
-module.exports = { ControlPlaneRegistry, createUnit };
+module.exports = { ControlPlaneRegistry, createUnit, isNativeContactCandidate };

@@ -6,6 +6,8 @@ const { proxyKeeneticMcp, statusKeeneticConfig } = require('./keeneticMcpGateway
 const { createMemoryStore, createVodyanyiService } = require('./vodyanyi');
 const { createKernel } = require('./ci/kernel');
 const { GrokContact } = require('./grokContact');
+const { ControlPlaneRegistry } = require('./ci/registry');
+const { createNativeContactIntake } = require('./ci/nativeContactIntake');
 
 const ciopen = {
   detectContext(signal = {}) {
@@ -133,6 +135,8 @@ function createApp(options = {}) {
   const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
   const runtimeEnv = options.env || process.env;
   const grok = options.grokContact || new GrokContact({ env: runtimeEnv, fetchImpl: options.grokFetchImpl });
+  const controlPlaneRegistry = options.controlPlaneRegistry || new ControlPlaneRegistry();
+  const admitNativeContact = createNativeContactIntake({orchestrator,registry:controlPlaneRegistry,env:runtimeEnv});
   const vodyanyi = options.vodyanyiService || createVodyanyiService({
     env: runtimeEnv,
     fetchImpl: options.fetchImpl || globalThis.fetch,
@@ -271,6 +275,11 @@ function createApp(options = {}) {
   });
 
   // ── Maintainer Loop & Repo Registry routes ────────────────────────────────
+  app.post('/ci/maintainer/native-contact', requireMaintainerAuth(runtimeEnv,ciRateLimiter), (req,res) => {
+    if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ok:false,error:'local_connector_required'});
+    const outcome=admitNativeContact(req.body);
+    return res.status(outcome.status).json(outcome.body);
+  });
   app.get('/ci/registry/repos', (_req, res) => {
     res.json({ repositories: kernel.repoRegistry.list() });
   });
@@ -428,6 +437,7 @@ function createApp(options = {}) {
   app.locals.ciOrchestrator = orchestrator;
   app.locals.vodyanyi = vodyanyi;
   app.locals.kernel = kernel;
+  app.locals.controlPlaneRegistry = controlPlaneRegistry;
   return app;
 }
 

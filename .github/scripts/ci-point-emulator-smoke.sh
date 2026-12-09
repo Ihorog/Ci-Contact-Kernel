@@ -8,6 +8,10 @@ EXPECTED_VERSION="${CI_POINT_VERSION:-0.7.2}"
 
 test -f "$APK"
 adb install -r "$APK"
+if adb shell pm path ua.cimeika.ci.click17 | grep -q '^package:'; then
+  PACKAGE="ua.cimeika.ci.click17"
+fi
+echo "CI_POINT_PACKAGE=$PACKAGE"
 adb shell pm grant "$PACKAGE" android.permission.RECORD_AUDIO
 adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS
 adb shell appops set "$PACKAGE" SYSTEM_ALERT_WINDOW allow

@@ -195,8 +195,11 @@ public final class CiOverlayService extends Service {
                 handler.post(() -> emitUpdateEvidence(state, evidence));
             }
         });
-        updateManager.acknowledgeInstalledVersion();
-        updateManager.start();
+        // A side-by-side test package cannot receive production APK updates.
+        if ("ua.cimeika.ci".equals(getPackageName())) {
+            updateManager.acknowledgeInstalledVersion();
+            updateManager.start();
+        }
         contextHalo = new CiContextHalo(this, windowManager, new CiContextHalo.Callback() {
             @Override public void onCardTap(CiContextCard card) { handler.post(() -> handleContextCardTap(card)); }
             @Override public void onCardSwipe(CiContextCard card, String direction) { handler.post(() -> handleContextCardSwipe(card, direction)); }
@@ -984,7 +987,10 @@ public final class CiOverlayService extends Service {
                 if (click) {
                     clickInFlight = -1;
                     projectClick(payload);
-                    android.util.Log.i("CiPointClick", "context_projected");
+                    if ((contextHalo != null && contextHalo.isVisible())
+                            || (resultProjection != null && resultProjection.isVisible())) {
+                        android.util.Log.i("CiPointClick", "context_projected");
+                    }
                 } else showContextHalo(payload);
             }
             @Override public void onError(String error) {

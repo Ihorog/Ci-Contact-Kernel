@@ -20,7 +20,7 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@drawable/ci_app_icon"
         android:roundIcon="@drawable/ci_app_icon"
-        android:label="Сі"
+        android:label="${ciAppLabel}"
         android:supportsRtl="true">
 
         <activity

@@ -38,7 +38,9 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'ua.cimeika.ci'
+        // CI candidates use ephemeral signing keys and must not replace installed data.
+        applicationId ciStableSigningReady ? 'ua.cimeika.ci' : 'ua.cimeika.ci.click17'
+        manifestPlaceholders = [ciAppLabel: ciStableSigningReady ? 'Сі' : 'Сі Клік']
         minSdk 26
         targetSdk 33
         versionCode 17

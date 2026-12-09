@@ -17,7 +17,7 @@ import java.util.UUID;
 
 final class CiOperationRegistry extends SQLiteOpenHelper {
     private static final String DB_NAME = "ci_operation_registry.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final String TABLE = "operation_log";
     private static final int MAX_LOCAL_JSON = 16_384;
 
@@ -39,7 +39,11 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                         "status TEXT NOT NULL," +
                         "execution_plane TEXT NOT NULL," +
                         "evidence_json TEXT NOT NULL," +
-                        "cloud_sync TEXT NOT NULL" +
+                        "cloud_sync TEXT NOT NULL," +
+                        "runtime_operation_id TEXT NOT NULL DEFAULT ''," +
+                        "runtime_state TEXT NOT NULL DEFAULT ''," +
+                        "runtime_verified INTEGER NOT NULL DEFAULT 0," +
+                        "runtime_payload_json TEXT NOT NULL DEFAULT '{}'" +
                         ")"
         );
         db.execSQL(
@@ -54,7 +58,24 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // v1 is append-compatible. Future migrations must preserve the ledger.
+        if (oldVersion < 2) {
+            db.execSQL(
+                    "ALTER TABLE " + TABLE +
+                            " ADD COLUMN runtime_operation_id TEXT NOT NULL DEFAULT ''"
+            );
+            db.execSQL(
+                    "ALTER TABLE " + TABLE +
+                            " ADD COLUMN runtime_state TEXT NOT NULL DEFAULT ''"
+            );
+            db.execSQL(
+                    "ALTER TABLE " + TABLE +
+                            " ADD COLUMN runtime_verified INTEGER NOT NULL DEFAULT 0"
+            );
+            db.execSQL(
+                    "ALTER TABLE " + TABLE +
+                            " ADD COLUMN runtime_payload_json TEXT NOT NULL DEFAULT '{}'"
+            );
+        }
     }
 
     String begin(String path, JSONObject body) {
@@ -113,7 +134,8 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 new String[]{
                         "operation_id", "created_at_ms", "updated_at_ms",
                         "kind", "context_hash", "authorization", "status",
-                        "execution_plane", "evidence_json", "cloud_sync"
+                        "execution_plane", "evidence_json", "cloud_sync",
+                        "runtime_operation_id", "runtime_state", "runtime_verified"
                 },
                 "operation_id=?",
                 new String[]{operationId},
@@ -134,6 +156,9 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             out.put("execution_plane", cursor.getString(7));
             out.put("evidence_hash", sha256(cursor.getString(8)));
             out.put("cloud_sync", cursor.getString(9));
+            out.put("runtime_operation_id", cursor.getString(10));
+            out.put("runtime_state", cursor.getString(11));
+            out.put("runtime_verified", cursor.getInt(12) == 1);
             out.put("device_key_id", deviceKeyId == null ? "" : deviceKeyId);
             out.put("contract", "ci-intent-authorization-registry/v1");
         } catch (Exception ignored) {
@@ -182,6 +207,103 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 new String[]{operationId}
         );
     }
+
+    JSONObject bindRuntime(String operationId, JSONObject runtimeResponse) {
+        JSONObject binding = parseRuntimeBinding(runtimeResponse);
+        if (operationId == null || operationId.isEmpty() || binding.length() == 0) {
+            return binding;
+        }
+
+        ContentValues values = new ContentValues();
+        values.put("updated_at_ms", System.currentTimeMillis());
+        values.put(
+                "runtime_operation_id",
+                binding.optString("operation_id", "")
+        );
+        values.put(
+                "runtime_state",
+                binding.optString("state", "")
+        );
+        values.put(
+                "runtime_verified",
+                binding.optBoolean("verified", false) ? 1 : 0
+        );
+        values.put(
+                "runtime_payload_json",
+                boundedJson(runtimeResponse == null ? new JSONObject() : runtimeResponse)
+        );
+        getWritableDatabase().update(
+                TABLE,
+                values,
+                "operation_id=?",
+                new String[]{operationId}
+        );
+        return binding;
+    }
+
+    JSONObject runtimeBinding(String operationId) {
+        JSONObject out = new JSONObject();
+        if (operationId == null || operationId.isEmpty()) return out;
+        Cursor cursor = getReadableDatabase().query(
+                TABLE,
+                new String[]{
+                        "runtime_operation_id", "runtime_state",
+                        "runtime_verified", "runtime_payload_json"
+                },
+                "operation_id=?",
+                new String[]{operationId},
+                null,
+                null,
+                null,
+                "1"
+        );
+        try {
+            if (!cursor.moveToFirst()) return out;
+            out.put("local_operation_id", operationId);
+            out.put("operation_id", cursor.getString(0));
+            out.put("state", cursor.getString(1));
+            out.put("verified", cursor.getInt(2) == 1);
+            out.put("payload", parseObject(cursor.getString(3)));
+        } catch (Exception ignored) {
+            return new JSONObject();
+        } finally {
+            cursor.close();
+        }
+        return out;
+    }
+
+    private JSONObject parseRuntimeBinding(JSONObject runtimeResponse) {
+        JSONObject out = new JSONObject();
+        if (runtimeResponse == null) return out;
+        try {
+            JSONObject task = runtimeResponse.optJSONObject("task");
+            JSONObject source = task != null ? task : runtimeResponse;
+
+            String runtimeId = source.optString("operation_id", "").trim();
+            if (runtimeId.isEmpty()) runtimeId = source.optString("id", "").trim();
+            if (runtimeId.isEmpty()) {
+                runtimeId = runtimeResponse.optString("operation_id", "").trim();
+            }
+
+            String state = source.optString("state", "").trim();
+            if (state.isEmpty()) state = source.optString("status", "").trim();
+
+            boolean verified = false;
+            JSONObject verification = source.optJSONObject("verification");
+            if (verification != null) {
+                verified = "verified".equalsIgnoreCase(
+                        verification.optString("status", "")
+                );
+            }
+
+            if (!runtimeId.isEmpty()) out.put("operation_id", runtimeId);
+            if (!state.isEmpty()) out.put("state", state);
+            out.put("verified", verified);
+            out.put("local_operation_id", "");
+        } catch (Exception ignored) { }
+        return out;
+    }
+
 
     JSONArray recentHistory(int limit, String excludeOperationId) {
         JSONArray out = new JSONArray();
@@ -240,12 +362,18 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 db,
                 "SELECT COUNT(*) FROM " + TABLE + " WHERE status='resolved'"
         );
+        long runtimeBound = scalar(
+                db,
+                "SELECT COUNT(*) FROM " + TABLE +
+                        " WHERE runtime_operation_id<>''"
+        );
         try {
-            out.put("contract", "ci-intent-authorization-registry/v1");
+            out.put("contract", "ci-intent-authorization-registry/v2");
             out.put("local_durable", true);
             out.put("total", total);
             out.put("resolved", resolved);
             out.put("cloud_pending", pending);
+            out.put("runtime_bound", runtimeBound);
         } catch (Exception ignored) { }
         return out;
     }

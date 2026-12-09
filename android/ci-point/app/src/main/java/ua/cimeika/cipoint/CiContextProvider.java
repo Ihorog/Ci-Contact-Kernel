@@ -6,6 +6,7 @@ interface CiContextProvider {
     interface Callback {
         void onSuccess(JSONObject payload);
         void onError(String error);
+        default void onRuntimeState(JSONObject binding) { }
     }
 
     void requestContext(String gesture, String direction, JSONObject state, Callback callback);

@@ -1,5 +1,8 @@
 'use strict';
 
+const { CapabilityRegistry } = require('./capabilityRegistry');
+const { GitHubAdapter } = require('./adapters/githubAdapter');
+
 const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'];
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const DEFAULT_CONTROL_PLANE_URL = 'https://ciplus.cimeika.com.ua';
@@ -168,7 +171,71 @@ const WRITE_TOOLS = [
     },
     { destructive: true, openWorld: true },
   ),
+  writeTool(
+    'github.repository.create',
+    'GitHub repository create',
+    'Create only the allowlisted private repository Ihorog/ci-kernel via GitHub POST /user/repos with explicit authorized intent, idempotency, and independent verification.',
+    {
+      type: 'object',
+      properties: {
+        owner: { type: 'string', enum: ['Ihorog'], default: 'Ihorog' },
+        name: { type: 'string', enum: ['ci-kernel'], default: 'ci-kernel' },
+        private: { type: 'boolean', const: true, default: true },
+        authorized_intent: { type: 'boolean', const: true, description: 'Must be true to authorize this specific repo-creation intent.' },
+        idempotency_key: { type: 'string', minLength: 1, description: 'Stable key for safe retries of the same create operation.' },
+      },
+      required: ['authorized_intent', 'idempotency_key'],
+      additionalProperties: false,
+    },
+    { idempotent: true, destructive: true, openWorld: true },
+  ),
 ];
+
+const CAPABILITY_CACHE = new WeakMap();
+
+function githubRepositoryCapability(fetchImpl) {
+  const key = typeof fetchImpl === 'function' ? fetchImpl : globalThis.fetch;
+  let cached = CAPABILITY_CACHE.get(key);
+  if (cached) return cached;
+
+  const adapter = new GitHubAdapter({ fetchImpl: key });
+  const registry = new CapabilityRegistry();
+  registry.register({
+    toolId: 'github.repository.create',
+    adapterId: 'github',
+    name: 'GitHub Repository Creation',
+    version: '1.0.0',
+    policyVersion: 'CI-EXECUTOR-001',
+    riskClass: 'HIGH',
+    declaredSideEffects: ['github.repository.create.private'],
+    requiredPermissionLevel: 'L3_REPO_WRITE',
+    inputsSchema: {
+      type: 'object',
+      required: ['owner', 'name', 'private', 'authorized_intent', 'idempotency_key'],
+    },
+    outputsSchema: {
+      type: 'object',
+      required: ['applied', 'result', 'evidence'],
+    },
+    execute: async ({ args, env, approvalId }) => adapter.apply(
+      { name: 'github', credential_ref: 'env:GITHUB_TOKEN' },
+      {
+        type: 'github.repository.create',
+        owner: args.owner,
+        name: args.name,
+        private: args.private,
+        authorized_intent: args.authorized_intent,
+        idempotency_key: args.idempotency_key,
+        env,
+      },
+      approvalId,
+    ),
+    verify: async (execution) => execution?.applied === true && execution?.result?.verified === true,
+  });
+  cached = registry.lookupByToolId('github.repository.create');
+  CAPABILITY_CACHE.set(key, cached);
+  return cached;
+}
 
 function jsonRpcResult(id, result) {
   return { jsonrpc: '2.0', id, result };
@@ -240,7 +307,7 @@ async function controlPlaneRequest({ fetchImpl, baseUrl, path, method = 'GET', b
   return { ok: true, status: response.status, data };
 }
 
-async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl }) {
+async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl, env }) {
   if (name === 'ci_status') {
     const result = await controlPlaneRequest({ fetchImpl, baseUrl, path: '/ci/status' });
     return result.ok ? toolResult(result.data) : toolResult(result.error, true);
@@ -295,6 +362,42 @@ async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl }) 
       body: {},
     });
     return result.ok ? toolResult(result.data) : toolResult(result.error, true);
+  }
+
+  if (name === 'github.repository.create') {
+    if (!writeAuthorized) return toolResult({ error: 'MCP write capability is disabled or unauthorized.' }, true);
+    const capability = githubRepositoryCapability(fetchImpl);
+    if (!capability || typeof capability.execute !== 'function') {
+      return toolResult({ error: 'GitHub repository capability is unavailable.' }, true);
+    }
+
+    const createArgs = {
+      owner: typeof args.owner === 'string' && args.owner.trim() ? args.owner.trim() : 'Ihorog',
+      name: typeof args.name === 'string' && args.name.trim() ? args.name.trim() : 'ci-kernel',
+      private: args.private !== false,
+      authorized_intent: args.authorized_intent === true,
+      idempotency_key: typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '',
+    };
+    if (!createArgs.idempotency_key) return toolResult({ error: 'idempotency_key is required.' }, true);
+
+    const execution = await capability.execute({
+      args: createArgs,
+      env,
+      approvalId: 'mcp-write-authorized',
+    });
+    const verified = await capability.verify(execution);
+    const payload = {
+      operation: 'github.repository.create',
+      applied: execution?.applied === true,
+      result: execution?.result || null,
+      evidence: execution?.evidence || null,
+      verification: {
+        status: verified ? 'verified' : 'failed',
+        method: 'github.get_repo.independent_check',
+      },
+      error: execution?.error || null,
+    };
+    return toolResult(payload, !verified);
   }
 
   return null;
@@ -370,7 +473,7 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
       return { httpStatus: 200, response: jsonRpcError(id, -32602, `Unknown tool: ${name || '(empty)'}`) };
     }
     try {
-      const result = await executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl });
+      const result = await executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl, env });
       return { httpStatus: 200, response: jsonRpcResult(id, result) };
     } catch (error) {
       return {

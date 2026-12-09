@@ -37,6 +37,7 @@ GET does not open an SSE stream and returns `405`. DELETE returns `405` because 
 |---|---|---|
 | `ci_resolve` | `POST /ci/signal` | Creates Ci+ state for classification/routing |
 | `ci_execute` | `POST /ci/task/:id/run` | Requests execution of an existing Ci+ task |
+| `github.repository.create` | direct provider call | Creates only `Ihorog/ci-kernel` as private via GitHub `POST /user/repos` and verifies via independent `GET /repos/Ihorog/ci-kernel` |
 
 Write tools are advertised only when both conditions are true:
 
@@ -44,6 +45,26 @@ Write tools are advertised only when both conditions are true:
 2. request `Authorization: Bearer <CI_MCP_TOKEN>` matches the configured server secret
 
 Otherwise the MCP surface is read-only. Direct attempts to call write tools fail without calling the Ci+ control plane.
+
+### `github.repository.create` connection contract
+
+The tool is fail-closed and accepts only this owner-bound target:
+
+- owner: `Ihorog`
+- name: `ci-kernel`
+- `private=true`
+- `authorized_intent=true`
+- caller-provided `idempotency_key`
+
+Any other repository target, missing authorized intent, or non-private request is rejected before any provider mutation.
+
+The adapter executes:
+
+1. preflight `GET /repos/Ihorog/ci-kernel`
+2. `POST /user/repos` (only when preflight is `404`)
+3. independent verification `GET /repos/Ihorog/ci-kernel`
+
+Completion is treated as verified only when the independent GET confirms the private allowlisted repository.
 
 ## Authority boundary
 
@@ -69,6 +90,7 @@ CI_CONTROL_PLANE_URL=https://ciplus.cimeika.com.ua
 CI_MCP_WRITE_ENABLED=false
 CI_MCP_TOKEN=
 CI_MCP_ALLOWED_ORIGINS=https://chatgpt.com,https://chat.openai.com,https://platform.openai.com
+GITHUB_TOKEN=
 ```
 
 `CI_MCP_WRITE_ENABLED=false` is the safe default.
@@ -76,6 +98,8 @@ CI_MCP_ALLOWED_ORIGINS=https://chatgpt.com,https://chat.openai.com,https://platf
 `CI_MCP_TOKEN` is required only for write mode. It must be a dedicated secret and must not reuse executor credentials, the Keenetic upstream token, or another service token.
 
 `CI_MCP_ALLOWED_ORIGINS` is a comma-separated browser Origin allowlist. Requests without an Origin header are accepted for server-to-server MCP clients.
+
+`GITHUB_TOKEN` is required only when calling `github.repository.create`. Use the minimum GitHub scope that can create a private repository for the authenticated user and read repository metadata (`POST /user/repos`, `GET /repos/{owner}/{repo}`). Do not reuse the MCP bearer token as a provider credential.
 
 ## Deployment
 

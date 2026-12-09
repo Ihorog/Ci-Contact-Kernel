@@ -44,6 +44,22 @@ sleep 2
 SERVICE_DUMP="$(adb shell dumpsys activity services "$PACKAGE")"
 [[ "$SERVICE_DUMP" == *"CiOverlayService"* ]]
 
+# Fresh install uses the default 72% / 62% anchor. Exercise the real touch listener.
+SIZE="$(adb shell wm size | tail -1 | tr -d '\r' | awk '{print $NF}')"
+WIDTH="${SIZE%x*}"
+HEIGHT="${SIZE#*x}"
+adb shell input tap "$((WIDTH * 72 / 100))" "$((HEIGHT * 62 / 100))"
+for _ in $(seq 1 60); do
+  CLICK_LOG="$(adb logcat -d -s CiPointClick:I)"
+  if [[ "$CLICK_LOG" == *"context_projected"* ]]; then break; fi
+  sleep 1
+done
+[[ "$(grep -c context_projected <<< "$CLICK_LOG")" == 1 ]] || {
+  echo "Expected one context projection from one logo tap"
+  exit 1
+}
+echo "CI_POINT_SINGLE_TAP=PASS"
+
 adb shell am start -W -a android.settings.SETTINGS
 sleep 2
 ACTIVITY_DUMP="$(adb shell dumpsys activity activities)"

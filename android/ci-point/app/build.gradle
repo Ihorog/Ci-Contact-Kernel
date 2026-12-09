@@ -41,7 +41,7 @@ android {
         applicationId 'ua.cimeika.ci'
         minSdk 26
         targetSdk 33
-        versionCode 16
+        versionCode 17
         versionName '0.7.2'
 
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',

@@ -14,6 +14,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -117,7 +118,7 @@ final class CiContextClient implements CiContextProvider {
                         executionPlane(resolvedEndpoint),
                         payload
                 );
-                syncCloud(operationId);
+                syncCloud(operationId, callback);
                 deliverSuccess(callback, payload);
             } catch (Exception exc) {
                 if (closed) return;
@@ -131,7 +132,7 @@ final class CiContextClient implements CiContextProvider {
                             "device_offline",
                             fallback
                     );
-                    syncCloud(operationId);
+                    syncCloud(operationId, callback);
                     deliverSuccess(callback, fallback);
                 } else {
                     JSONObject evidence = new JSONObject();
@@ -145,7 +146,7 @@ final class CiContextClient implements CiContextProvider {
                             "device_offline",
                             evidence
                     );
-                    syncCloud(operationId);
+                    syncCloud(operationId, callback);
                     deliverError(
                             callback,
                             "context_runtime_error:" + exc.getClass().getSimpleName()
@@ -167,42 +168,119 @@ final class CiContextClient implements CiContextProvider {
         return "unknown";
     }
 
-    private void syncCloud(String operationId) {
+    private void syncCloud(String operationId, Callback callback) {
         if (operationId == null || operationId.isEmpty() || closed) return;
         cloudExecutor.execute(() -> {
-            boolean currentOk = syncCloudOne(operationId);
-            if (!currentOk || closed) return;
+            JSONObject binding = syncCloudOne(operationId);
+            if (binding == null || closed) return;
+            deliverRuntimeState(callback, binding);
+
+            JSONObject latest = binding;
+            for (int attempt = 0; attempt < 3 && shouldRefreshRuntime(latest); attempt++) {
+                try {
+                    Thread.sleep(240L * (attempt + 1));
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                JSONObject refreshed = refreshRuntimeBinding(operationId, latest);
+                if (refreshed == null) break;
+                latest = refreshed;
+                deliverRuntimeState(callback, latest);
+            }
 
             for (String pending : operationRegistry.pendingCloudSync(8, operationId)) {
                 if (closed) return;
-                if (!syncCloudOne(pending)) return;
+                if (syncCloudOne(pending) == null) return;
             }
         });
     }
 
-    private boolean syncCloudOne(String operationId) {
+    private JSONObject syncCloudOne(String operationId) {
         boolean ok = false;
         try {
             String endpoint = BuildConfig.CI_CLOUD_SIGNAL_URL;
-            if (endpoint == null || endpoint.trim().isEmpty()) return false;
+            if (endpoint == null || endpoint.trim().isEmpty()) return null;
             JSONObject envelope = operationRegistry.cloudEnvelope(
                     operationId,
                     CiDeviceIdentity.keyId()
             );
-            if (envelope.length() == 0) return false;
+            if (envelope.length() == 0) return null;
             JSONObject signal = new JSONObject();
             signal.put("type", "ci_operation_registry");
             signal.put("signalId", operationId);
+            signal.put("idempotencyKey", operationId);
             signal.put("source", "ci-point");
             signal.put("priority", "normal");
             signal.put("operation", envelope);
-            postJson(endpoint, signal);
+            JSONObject runtimeResponse = postJson(endpoint, signal, operationId);
+            JSONObject binding = operationRegistry.bindRuntime(
+                    operationId,
+                    runtimeResponse
+            );
+            if (binding.length() == 0
+                    || binding.optString("operation_id", "").isEmpty()) {
+                return null;
+            }
+            binding.put("local_operation_id", operationId);
             ok = true;
-            return true;
+            return binding;
         } catch (Exception ignored) {
-            return false;
+            return null;
         } finally {
             operationRegistry.markCloudSync(operationId, ok);
+        }
+    }
+
+    private JSONObject refreshRuntimeBinding(
+            String localOperationId,
+            JSONObject currentBinding) {
+        String runtimeOperationId = currentBinding == null
+                ? ""
+                : currentBinding.optString("operation_id", "");
+        if (runtimeOperationId.isEmpty()) return null;
+        String endpoint = runtimeTaskEndpoint(runtimeOperationId);
+        if (endpoint.isEmpty()) return null;
+        try {
+            JSONObject runtimeResponse = getJson(endpoint);
+            JSONObject binding = operationRegistry.bindRuntime(
+                    localOperationId,
+                    runtimeResponse
+            );
+            if (binding.length() == 0) return null;
+            binding.put("local_operation_id", localOperationId);
+            return binding;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private boolean shouldRefreshRuntime(JSONObject binding) {
+        if (binding == null) return false;
+        String state = binding.optString("state", "")
+                .trim()
+                .toUpperCase(java.util.Locale.ROOT);
+        return !("COMPLETED".equals(state)
+                || "FAILED".equals(state)
+                || "VERIFICATION_FAILED".equals(state)
+                || "UNKNOWN".equals(state)
+                || "WAITING_APPROVAL".equals(state)
+                || "BLOCKED".equals(state));
+    }
+
+    private String runtimeTaskEndpoint(String runtimeOperationId) {
+        try {
+            String signalEndpoint = BuildConfig.CI_CLOUD_SIGNAL_URL;
+            if (signalEndpoint == null) return "";
+            int marker = signalEndpoint.indexOf("/ci/signal");
+            if (marker < 0) return "";
+            String base = signalEndpoint.substring(0, marker);
+            return base + "/ci/task/" + URLEncoder.encode(
+                    runtimeOperationId,
+                    StandardCharsets.UTF_8.name()
+            );
+        } catch (Exception ignored) {
+            return "";
         }
     }
 
@@ -215,6 +293,13 @@ final class CiContextClient implements CiContextProvider {
     private void deliverError(Callback callback, String error) {
         mainHandler.post(() -> {
             if (!closed) callback.onError(error);
+        });
+    }
+
+    private void deliverRuntimeState(Callback callback, JSONObject binding) {
+        if (callback == null || binding == null) return;
+        mainHandler.post(() -> {
+            if (!closed) callback.onRuntimeState(binding);
         });
     }
 
@@ -429,6 +514,13 @@ final class CiContextClient implements CiContextProvider {
     }
 
     private JSONObject postJson(String endpoint, JSONObject payload) throws Exception {
+        return postJson(endpoint, payload, "");
+    }
+
+    private JSONObject postJson(
+            String endpoint,
+            JSONObject payload,
+            String idempotencyKey) throws Exception {
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(endpoint).openConnection();
         connection.setRequestMethod("POST");
@@ -439,6 +531,12 @@ final class CiContextClient implements CiContextProvider {
                 "Content-Type",
                 "application/json; charset=utf-8"
         );
+        if (idempotencyKey != null && !idempotencyKey.trim().isEmpty()) {
+            connection.setRequestProperty(
+                    "Idempotency-Key",
+                    idempotencyKey.trim()
+            );
+        }
         byte[] bytes =
                 payload.toString().getBytes(StandardCharsets.UTF_8);
         connection.setFixedLengthStreamingMode(bytes.length);
@@ -446,6 +544,20 @@ final class CiContextClient implements CiContextProvider {
             output.write(bytes);
         }
 
+        return readJsonResponse(connection);
+    }
+
+    private JSONObject getJson(String endpoint) throws Exception {
+        HttpURLConnection connection =
+                (HttpURLConnection) new URL(endpoint).openConnection();
+        connection.setRequestMethod("GET");
+        connection.setConnectTimeout(3500);
+        connection.setReadTimeout(10000);
+        return readJsonResponse(connection);
+    }
+
+    private JSONObject readJsonResponse(
+            HttpURLConnection connection) throws Exception {
         int status = connection.getResponseCode();
         InputStream stream = status >= 200 && status < 300
                 ? connection.getInputStream()

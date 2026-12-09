@@ -62,3 +62,41 @@ test('conflicting declaration cannot replace an existing identity', () => {
     {accepted:false,reason:'CONTACT_CONFLICT'});
   assert.equal(JSON.stringify(registry.get(a.id)),before);
 });
+
+test('generic observation never contacts or promotes an inactive native candidate', async () => {
+  const { ControlPlaneObserver } = require('../src/ci/observer');
+  const registry = new ControlPlaneRegistry();
+  const { id } = registry.registerNativeContact(manifest('alpha'), binding('alpha'), at);
+  const observer = new ControlPlaneObserver(registry);
+  let calls = 0;
+  observer.registerAdapter('alpha', { async observe() { calls++; return {status:'healthy'}; } });
+  const result = await observer.observeUnit(id);
+  assert.equal(calls, 0);
+  assert.equal(result.status, 'unverified');
+  assert.equal(result.evidence.reason, 'independent_native_contact_verification_required');
+  assert.equal(registry.updateObserved(id, {observed_status:'healthy', metadata:{}}), null);
+  assert.equal(registry.updateDesired(id, {desired_status:'active', permissions:['write']}), null);
+  assert.equal(registry.get(id).observed_status, 'unverified');
+  assert.equal(registry.get(id).desired_status, 'inactive');
+  assert.deepEqual(registry.get(id).permissions, []);
+});
+
+test('candidate permits local inspection but no generic verification or execution', async () => {
+  const { ResponsibilityGraph } = require('../src/ci/responsibilityGraph');
+  const { POLICY_DECISION } = require('../src/ci/policy');
+  const graph = new ResponsibilityGraph();
+  const { id } = graph.registry.registerNativeContact(manifest('alpha'), binding('alpha'), at);
+  assert.equal(graph.policyGate(id, 'inspect').decision, POLICY_DECISION.ALLOWED);
+  for (const action of ['observe','verify','health_check','apply_write','authorize_external']) {
+    assert.equal(graph.policyGate(id, action).decision, POLICY_DECISION.BLOCKED);
+  }
+  const other = graph.registerUnit({name:'other', provider:'alpha'});
+  const {approvalRequest} = graph.policyGate(other.id, 'apply_write');
+  graph.approveRequest(approvalRequest.requestId);
+  let calls = 0;
+  const result = await graph.apply(id, 'apply_write', approvalRequest.requestId, {
+    async apply() { calls++; return {applied:true}; }
+  });
+  assert.equal(result.applied, false);
+  assert.equal(calls, 0);
+});

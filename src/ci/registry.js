@@ -70,6 +70,12 @@ function createUnit(fields = {}) {
   };
 }
 
+// Reserved identity namespace: candidate contacts are not ordinary service units.
+// Until an independent verifier is implemented, generic updates cannot promote them.
+function isNativeContactCandidate(unit) {
+  return typeof unit?.id === 'string' && unit.id.startsWith('native-contact:');
+}
+
 class ControlPlaneRegistry {
   constructor() {
     /** @type {Map<string, object>} id → unit */
@@ -166,7 +172,7 @@ class ControlPlaneRegistry {
    */
   updateObserved(id, observedFields = {}) {
     const unit = this._units.get(id);
-    if (!unit) return null;
+    if (!unit || isNativeContactCandidate(unit)) return null;
     const allowed = ['observed_status', 'last_verified_at', 'drift_status', 'metadata'];
     for (const key of allowed) {
       if (key in observedFields) {
@@ -182,7 +188,7 @@ class ControlPlaneRegistry {
    */
   updateDesired(id, desiredFields = {}) {
     const unit = this._units.get(id);
-    if (!unit) return null;
+    if (!unit || isNativeContactCandidate(unit)) return null;
     const allowed = ['desired_status', 'scopes', 'permissions', 'approval_class', 'expires_at', 'rotation_due_at'];
     for (const key of allowed) {
       if (key in desiredFields) {
@@ -231,4 +237,4 @@ class ControlPlaneRegistry {
   }
 }
 
-module.exports = { ControlPlaneRegistry, createUnit };
+module.exports = { ControlPlaneRegistry, createUnit, isNativeContactCandidate };

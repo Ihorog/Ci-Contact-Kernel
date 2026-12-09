@@ -66,6 +66,8 @@ public final class CiOverlayService extends Service {
     private CiGestureRouter gestureRouter;
     private CiSwipeVisualLayer swipeVisuals;
     private CiExternalAssistantAdapter externalAssistant;
+    private CiUpdateManager updateManager;
+    private org.json.JSONObject pendingUpdate;
     private org.json.JSONObject lastDisplayableResult;
     private org.json.JSONObject lastRuntimeBinding;
     private long contextGeneration;
@@ -109,6 +111,19 @@ public final class CiOverlayService extends Service {
         gestureRouter = new CiGestureRouter();
         swipeVisuals = new CiSwipeVisualLayer(this, windowManager);
         externalAssistant = new ChatGptAndroidAdapter(this);
+        updateManager = new CiUpdateManager(this, new CiUpdateManager.Callback() {
+            @Override public void onUpdateReady(org.json.JSONObject update) {
+                handler.post(() -> handleUpdateReady(update));
+            }
+
+            @Override public void onUpdateState(
+                    String state,
+                    org.json.JSONObject evidence) {
+                handler.post(() -> emitUpdateEvidence(state, evidence));
+            }
+        });
+        updateManager.acknowledgeInstalledVersion();
+        updateManager.start();
         contextHalo = new CiContextHalo(this, windowManager, new CiContextHalo.Callback() {
             @Override public void onCardTap(CiContextCard card) { handler.post(() -> handleContextCardTap(card)); }
             @Override public void onCardSwipe(CiContextCard card, String direction) { handler.post(() -> handleContextCardSwipe(card, direction)); }
@@ -171,6 +186,9 @@ public final class CiOverlayService extends Service {
         if (swipeVisuals != null) swipeVisuals.clear();
         swipeVisuals = null;
         externalAssistant = null;
+        if (updateManager != null) updateManager.close();
+        updateManager = null;
+        pendingUpdate = null;
         clearContextHalo();
         contextHalo = null;
         clearWatchHalo();
@@ -331,6 +349,15 @@ public final class CiOverlayService extends Service {
         pendingSingleTap = () -> {
             lastTapUpTime = 0;
             pendingSingleTap = null;
+            if (pendingUpdate != null
+                    && updateManager != null
+                    && updateManager.hasReadyUpdate()) {
+                vibrate();
+                ciPhase = CiPhase.CONFIRM;
+                setState(OverlayState.CONTEXT);
+                updateManager.installReady();
+                return;
+            }
             if (overlayState == OverlayState.HIDDEN) {
                 revealFromHidden(false);
                 return;
@@ -348,6 +375,56 @@ public final class CiOverlayService extends Service {
             pulseResult();
         };
         handler.postDelayed(pendingSingleTap, DOUBLE_TAP_MS);
+    }
+
+    private void handleUpdateReady(org.json.JSONObject update) {
+        if (update == null || update.length() == 0) return;
+        pendingUpdate = update;
+        ciPhase = CiPhase.CONFIRM;
+        setState(OverlayState.CONTEXT);
+
+        Intent event = new Intent(ACTION_CI_RESULT);
+        event.putExtra("timestamp", System.currentTimeMillis());
+        event.putExtra("source", "ci-overlay-v6");
+        event.putExtra("phase", "update_ready");
+        event.putExtra("version", update.optString("version", ""));
+        event.putExtra("sha256", update.optString("sha256", ""));
+        sendBroadcast(event);
+
+        if (ciLogo != null) {
+            ciLogo.animate().cancel();
+            ciLogo.animate()
+                    .scaleX(1.16f).scaleY(1.16f)
+                    .alpha(1f).translationZ(dp(28))
+                    .setDuration(180L)
+                    .withEndAction(() -> ciLogo.animate()
+                            .scaleX(1f).scaleY(1f)
+                            .alpha(0.96f).translationZ(dp(8))
+                            .setDuration(260L)
+                            .start())
+                    .start();
+        }
+    }
+
+    private void emitUpdateEvidence(
+            String state,
+            org.json.JSONObject evidence) {
+        Intent event = new Intent(ACTION_CI_RESULT);
+        event.putExtra("timestamp", System.currentTimeMillis());
+        event.putExtra("source", "ci-overlay-v6");
+        event.putExtra("phase", "update");
+        event.putExtra("status", state == null ? "" : state);
+        event.putExtra(
+                "evidence",
+                evidence == null ? "{}" : evidence.toString()
+        );
+        sendBroadcast(event);
+
+        if ("update_installed".equals(state)) {
+            pendingUpdate = null;
+            ciPhase = CiPhase.RESULT;
+            pulseResult();
+        }
     }
 
     private void enterMoveMode() {
@@ -1043,7 +1120,9 @@ public final class CiOverlayService extends Service {
         clearContextHalo();
         clearResultProjection();
         lastDisplayableResult = null;
-        lastRuntimeBinding = null;
+        if (pendingUpdate == null) {
+            lastRuntimeBinding = null;
+        }
         ciPhase = CiPhase.PASSIVE;
         setState(OverlayState.PASSIVE);
         emitSemanticGesture("zero_state", "double_tap");

@@ -7,6 +7,7 @@ class MemoryStore {
     this.bufferLimit = 2000;
     this.buffer = [];
     this.snapshots = new Map();
+    this.nativeReceipts = new Map();
     this.failure = null;
     try {
       this.ensureStorage();
@@ -43,6 +44,14 @@ class MemoryStore {
   }
 
   remember(record) {
+    if (record.kind === 'ci.native-contact.receipt/v1') {
+      const receipt = record.receipt;
+      if (!receipt || typeof receipt.candidate?.id !== 'string' || !receipt.taskId || !receipt.signalId || !receipt.clientHash) throw new Error('Invalid native contact receipt');
+      const old = this.nativeReceipts.get(receipt.candidate.id);
+      if (old && JSON.stringify(old) !== JSON.stringify(receipt)) throw new Error('Conflicting native contact receipt');
+      this.nativeReceipts.set(receipt.candidate.id, receipt);
+      return; // Private operational receipts are not exposed via generic memory queries.
+    }
     if (record.taskSnapshot) {
       if (!record.taskId || record.taskSnapshot.id !== record.taskId) {
         throw new Error('Invalid task snapshot identity');
@@ -99,6 +108,12 @@ class MemoryStore {
 
   all() {
     return this.buffer.slice();
+  }
+
+  nativeContactReceipt(id) {
+    this.assertHealthy();
+    const receipt = this.nativeReceipts.get(id);
+    return receipt ? JSON.parse(JSON.stringify(receipt)) : null;
   }
 
   latestTaskSnapshots() {

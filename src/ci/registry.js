@@ -76,6 +76,14 @@ function isNativeContactCandidate(unit) {
   return typeof unit?.id === 'string' && unit.id.startsWith('native-contact:');
 }
 
+function freezeCandidate(value) {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeCandidate(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
 class ControlPlaneRegistry {
   constructor() {
     /** @type {Map<string, object>} id → unit */
@@ -88,7 +96,14 @@ class ControlPlaneRegistry {
    * Register a new managed unit.  Returns the created unit.
    */
   register(fields = {}) {
-    const unit = createUnit(fields);
+    if (isNativeContactCandidate(fields) ||
+        (typeof fields.name === 'string' && fields.name.startsWith('native-contact:'))) {
+      throw new Error('Native contact identity is reserved for registerNativeContact.');
+    }
+    return this.#insert(createUnit(fields));
+  }
+
+  #insert(unit) {
     this._units.set(unit.id, unit);
     this._index.set(`${unit.provider}:${unit.name}`, unit.id);
     return unit;
@@ -159,10 +174,10 @@ class ControlPlaneRegistry {
       return { accepted: true, id, hash, state: 'CANDIDATE', changed: false, eligible: false };
     }
     if (this.findByName(binding.provider, id)) return reject('CONTACT_CONFLICT');
-    this.register({ id, type: 'service', name: id, provider: binding.provider,
+    this.#insert(freezeCandidate(createUnit({ id, type: 'service', name: id, provider: binding.provider,
       owner_ref: binding.operatorId, observed_status: 'unverified', desired_status: 'inactive',
       approval_class: 'read_only', auth_method: 'none', scopes: [], permissions: [],
-      expires_at: manifest.expiresAt, metadata: { nativeContact: { manifest, hash, state: 'CANDIDATE' } } });
+      expires_at: manifest.expiresAt, metadata: { nativeContact: { manifest, hash, state: 'CANDIDATE' } } })));
     return { accepted: true, id, hash, state: 'CANDIDATE', changed: true, eligible: false };
   }
 

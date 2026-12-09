@@ -100,3 +100,19 @@ test('candidate permits local inspection but no generic verification or executio
   assert.equal(result.applied, false);
   assert.equal(calls, 0);
 });
+
+
+test('generic registration and returned candidate references cannot overwrite or promote contact identity', () => {
+  const registry = new ControlPlaneRegistry();
+  const {id} = registry.registerNativeContact(manifest('alpha'), binding('alpha'), at);
+  const before = JSON.stringify(registry.get(id));
+  assert.throws(() => registry.register({id, provider:'alpha', observed_status:'healthy'}), /reserved/);
+  assert.throws(() => registry.register({name:id, provider:'alpha'}), /reserved/);
+  for (const unit of [registry.get(id), registry.list()[0], registry.findByName('alpha',id)]) {
+    assert.throws(() => { unit.desired_status = 'active'; }, TypeError);
+    assert.throws(() => { unit.metadata.nativeContact.manifest.ports[0].id = 'CI.OTHER'; }, TypeError);
+    assert.throws(() => { unit.permissions.push('write'); }, TypeError);
+  }
+  assert.equal(JSON.stringify(registry.get(id)), before);
+  assert.equal(registry.findByName('alpha',id).id,id);
+});

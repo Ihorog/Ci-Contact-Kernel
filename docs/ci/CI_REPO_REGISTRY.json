@@ -2,9 +2,9 @@
   "_schema": "ci-repo-registry-v1",
   "_integrity": {
     "algorithm": "sha256",
-    "hash": "51537ad9d6a8ad2697401ce52b879f4d6abe48a3c949e634018cc3c0e265fbbc",
+    "hash": "34c2f1d79979bb416b4fdb2fdf227ddd8ad6384768d62261d1c63f0a404bfb3c",
     "source": "RepoRegistry.updateVerification",
-    "updated_at": "2026-12-09T21:47:58.071Z"
+    "updated_at": "2026-09-14T15:35:09.169Z"
   },
   "repositories": [
     {
@@ -51,8 +51,8 @@
           "unrecoverable_blocker"
         ]
       },
-      "last_verified_sha": "f34695f1a2f10",
-      "last_verified_at": "2026-12-09T21:47:58.071Z",
+      "last_verified_sha": "d166370bd92cb",
+      "last_verified_at": "2026-09-14T15:35:09.169Z",
       "known_external_gates": [
         "EXTERNAL_GATE_NOTIFICATION_SETTINGS",
         "EXTERNAL_GATE_CROSS_REPO_PERMISSIONS"

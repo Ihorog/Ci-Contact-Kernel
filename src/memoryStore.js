@@ -22,8 +22,17 @@ class MemoryStore {
     const dir = path.dirname(this.filePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     if (!fs.existsSync(this.filePath)) {
-      const fd = fs.openSync(this.filePath, 'wx');
-      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      let fd;
+      try {
+        fd = fs.openSync(this.filePath, 'wx');
+      } catch (error) {
+        // Another initializer may have created the journal after existsSync.
+        // Accept only an existing regular file; never truncate or replace it.
+        if (error.code !== 'EEXIST' || !fs.statSync(this.filePath).isFile()) throw error;
+      }
+      if (fd !== undefined) {
+        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      }
       if (process.platform !== 'win32') {
         const dirFd = fs.openSync(dir, 'r');
         try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }

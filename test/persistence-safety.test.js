@@ -193,3 +193,34 @@ test('runtime: live eviction cannot destroy idempotency identity', t => {
   ci.createTask({signalId:'second',fact:true}, 'test', false);
   assert.equal(ci.createTask({signalId:'first',fact:true}).id, first.id);
 });
+
+test('store: concurrent exclusive creation preserves existing journal and recovery', t => {
+  const file = journal(t);
+  const open = fs.openSync;
+  const mock = t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+    if (target === file && flags === 'wx') seed(file, [record('first')]);
+    return open.call(fs, target, flags, ...args);
+  });
+  const store = new MemoryStore(file);
+  mock.mock.restore();
+  assert.equal(store.latestTaskSnapshots()[0].id, 'first');
+  store.append(record('second'));
+  assert.deepEqual(new MemoryStore(file).latestTaskSnapshots().map(r => r.id), ['first', 'second']);
+});
+
+test('store: exclusive creation errors other than a regular-file race fail closed', t => {
+  const file = journal(t);
+  const open = fs.openSync;
+  const denied = t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+    if (target === file && flags === 'wx') throw Object.assign(new Error('injected EACCES'), {code:'EACCES'});
+    return open.call(fs, target, flags, ...args);
+  });
+  assert.throws(() => new MemoryStore(file), failure);
+  denied.mock.restore();
+  const directoryRace = t.mock.method(fs, 'openSync', (target, flags, ...args) => {
+    if (target === file && flags === 'wx') fs.mkdirSync(file);
+    return open.call(fs, target, flags, ...args);
+  });
+  assert.throws(() => new MemoryStore(file), failure);
+  directoryRace.mock.restore();
+});

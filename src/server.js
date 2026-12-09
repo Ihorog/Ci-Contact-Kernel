@@ -203,16 +203,21 @@ function protectStaticJournals(grokPaths, staticRoot) {
   return (req, res, next) => {
     try {
       const pathname = decodeURIComponent(req.path);
-      const candidate = journalLocation(path.join(staticRoot, pathname));
+      const candidatePath = path.resolve(staticRoot, `.${pathname}`);
+      if (candidatePath !== staticRoot && !candidatePath.startsWith(`${staticRoot}${path.sep}`)) return res.sendStatus(404);
+      const candidate = journalLocation(candidatePath);
+      const candidates = [candidate];
+      if (candidate.stat?.isDirectory()) candidates.push(journalLocation(path.join(candidatePath, 'index.html')));
       for (const file of grokPaths) {
         const journal = journalLocation(file);
         const marker = journalLocation(`${file}.integrity`);
         const lock = journalLocation(`${file}.lock`);
-        if ([journal, marker, lock].some(protectedFile =>
-          candidate.resolved === protectedFile.resolved ||
-          (candidate.stat && protectedFile.stat && candidate.stat.dev === protectedFile.stat.dev && candidate.stat.ino === protectedFile.stat.ino)) ||
-          withinPath(candidate.resolved, lock.resolved) ||
-          candidate.resolved.startsWith(`${marker.resolved}.`)) return res.sendStatus(404);
+        if (candidates.some(item =>
+          [journal, marker, lock].some(protectedFile =>
+            item.resolved === protectedFile.resolved ||
+            (item.stat && protectedFile.stat && item.stat.dev === protectedFile.stat.dev && item.stat.ino === protectedFile.stat.ino)) ||
+          withinPath(item.resolved, lock.resolved) ||
+          item.resolved.startsWith(`${marker.resolved}.`))) return res.sendStatus(404);
       }
       return next();
     } catch {

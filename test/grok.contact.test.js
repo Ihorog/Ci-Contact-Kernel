@@ -670,12 +670,17 @@ test('static serving rejects private journal locations and filesystem aliases', 
     fs.writeFileSync(file, ''); provisionGrokJournal(file);
     fs.symlinkSync(privateDir, path.join(pub, 'alias'));
     fs.linkSync(file, path.join(pub, 'hardlink'));
+    fs.mkdirSync(path.join(pub, 'open'));
+    fs.linkSync(file, path.join(pub, 'open', 'index.html'));
+    fs.mkdirSync(path.join(pub, 'marker'));
+    fs.symlinkSync(file + '.integrity', path.join(pub, 'marker', 'index.html'));
     fs.writeFileSync(path.join(pub, 'ordinary.txt'), 'public');
     const env = {CI_GROK_JOURNAL_PATH:file};
     const app = createApp({env, memoryFilePath:path.join(process.cwd(), 'ci'), grokFetchImpl:async () => {throw Error('network forbidden')}});
     (async () => {
       for (const url of ['/alias/journal', '/alias/journal.integrity', '/hardlink',
-        '//alias/journal', '//alias/journal.integrity', '//hardlink']) await request(app).get(url).expect(404);
+        '//alias/journal', '//alias/journal.integrity', '//hardlink', '/open/', '/marker/',
+        '/%2e%2e/private/journal']) await request(app).get(url).expect(404);
       await request(app).get('/ordinary.txt').expect(200, 'public');
       for (const pathInStatic of [path.join(pub, 'journal'), path.join(pub, 'alias', '..', 'journal')]) {
         let blocked = false;

@@ -88,6 +88,78 @@ class ControlPlaneRegistry {
     return unit;
   }
 
+
+  /**
+   * CI-MIXER-001: accept an operator-native contact as an INACTIVE candidate.
+   * binding is constructed by the existing trusted ingress, never from the
+   * declaration body. This method does not authenticate requests, execute a
+   * transport, grant permissions, or verify a live contact.
+   */
+  registerNativeContact(declaration, binding, at = Date.now()) {
+    const reject = (reason) => ({ accepted: false, reason });
+    const token = (value) => typeof value === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+    if (!binding || binding.authenticated !== true ||
+        binding.allowRegistration !== true || !token(binding.operatorId) ||
+        !token(binding.provider)) return reject('UNAUTHORIZED');
+    const fields = ['operatorId', 'contactId', 'manifestVersion', 'ports',
+      'transportRef', 'returnRef', 'resourceRef', 'evidenceRef', 'expiresAt'];
+    if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration) ||
+        Object.keys(declaration).some((key) => !fields.includes(key))) {
+      return reject('INVALID_DECLARATION');
+    }
+    if (declaration.operatorId !== binding.operatorId) return reject('IDENTITY_MISMATCH');
+    for (const key of fields.filter((key) => key !== 'ports' && key !== 'expiresAt')) {
+      if (!token(declaration[key])) return reject('INVALID_REFERENCE');
+    }
+    for (const key of ['transportRef', 'returnRef', 'resourceRef', 'evidenceRef']) {
+      if (!Array.isArray(binding[key + 's']) || !binding[key + 's'].includes(declaration[key])) {
+        return reject('UNBOUND_REFERENCE');
+      }
+    }
+    const expires = Date.parse(declaration.expiresAt);
+    if (typeof declaration.expiresAt !== 'string' || !Number.isFinite(at) ||
+        !Number.isFinite(expires) || expires <= at ||
+        new Date(expires).toISOString() !== declaration.expiresAt) return reject('EXPIRED_OR_INVALID');
+    if (!Array.isArray(declaration.ports) || !declaration.ports.length ||
+        declaration.ports.length > 32 || !Array.isArray(binding.ports)) return reject('INVALID_PORTS');
+    const ports = [];
+    const seen = new Set();
+    for (const port of declaration.ports) {
+      if (!port || typeof port !== 'object' || Array.isArray(port) ||
+          Object.keys(port).some((key) => !['id', 'contractVersion'].includes(key)) ||
+          !token(port.id) || !token(port.contractVersion) || seen.has(port.id)) {
+        return reject('INVALID_PORTS');
+      }
+      if (!binding.ports.some((p) => p.id === port.id && p.contractVersion === port.contractVersion)) {
+        return reject('UNBOUND_PORT');
+      }
+      seen.add(port.id);
+      ports.push({ id: port.id, contractVersion: port.contractVersion });
+    }
+    ports.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const manifest = { operatorId: binding.operatorId, contactId: declaration.contactId,
+      manifestVersion: declaration.manifestVersion, ports,
+      transportRef: declaration.transportRef, returnRef: declaration.returnRef,
+      resourceRef: declaration.resourceRef, evidenceRef: declaration.evidenceRef,
+      expiresAt: declaration.expiresAt };
+    const digest = (value) => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const id = 'native-contact:' + digest([binding.operatorId, declaration.contactId]);
+    const hash = digest(manifest);
+    const old = this.get(id);
+    if (old) {
+      if (old.owner_ref !== binding.operatorId || old.provider !== binding.provider ||
+          old.metadata?.nativeContact?.hash !== hash) return reject('CONTACT_CONFLICT');
+      return { accepted: true, id, hash, state: 'CANDIDATE', changed: false, eligible: false };
+    }
+    if (this.findByName(binding.provider, id)) return reject('CONTACT_CONFLICT');
+    this.register({ id, type: 'service', name: id, provider: binding.provider,
+      owner_ref: binding.operatorId, observed_status: 'unverified', desired_status: 'inactive',
+      approval_class: 'read_only', auth_method: 'none', scopes: [], permissions: [],
+      expires_at: manifest.expiresAt, metadata: { nativeContact: { manifest, hash, state: 'CANDIDATE' } } });
+    return { accepted: true, id, hash, state: 'CANDIDATE', changed: true, eligible: false };
+  }
+
   /**
    * Update observed state for a managed unit.
    * Does NOT allow changing id, created_at, or provider/name index key.

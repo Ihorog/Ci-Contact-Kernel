@@ -41,8 +41,8 @@ android {
         applicationId 'ua.cimeika.ci'
         minSdk 26
         targetSdk 33
-        versionCode 15
-        versionName '0.7.1'
+        versionCode 16
+        versionName '0.7.2'
 
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',
                 quoteBuildConfig(ciOperatorBaseUrl)
@@ -125,3 +125,8 @@ tasks.register('prepareCiBrandAssets', Copy) {
 }
 
 preBuild.dependsOn tasks.named('prepareCiBrandAssets')
+
+
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+}

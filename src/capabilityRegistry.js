@@ -26,6 +26,9 @@ class CapabilityRegistry {
       riskClass: canonicalManifest.riskClass || 'LOW',
       declaredSideEffects: Array.isArray(canonicalManifest.declaredSideEffects) ? canonicalManifest.declaredSideEffects.slice() : [],
       requiredPermissionLevel: canonicalManifest.requiredPermissionLevel || 'L0_READ',
+      requiredPermissions: Array.isArray(canonicalManifest.requiredPermissions)
+        ? Array.from(new Set(canonicalManifest.requiredPermissions.filter((permission) => typeof permission === 'string')))
+        : [],
       inputsSchemaHash: canonicalManifest.inputsSchemaHash || hashManifest(canonicalManifest.inputsSchema || {}),
       outputsSchemaHash: canonicalManifest.outputsSchemaHash || hashManifest(canonicalManifest.outputsSchema || {}),
       registeredAt: canonicalManifest.registeredAt || new Date().toISOString(),

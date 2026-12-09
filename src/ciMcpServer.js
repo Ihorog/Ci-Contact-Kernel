@@ -1,6 +1,11 @@
 'use strict';
 
 const express = require('express');
+const { CapabilityRegistry } = require('./capabilityRegistry');
+const {
+  GitHubAdapter,
+  registerGithubRepositoryCapability,
+} = require('./adapters/githubAdapter');
 const {
   DEFAULT_CONTROL_PLANE_URL,
   handleCiMcpMessage,
@@ -25,6 +30,18 @@ function createCiMcpApp(options = {}) {
   const env = options.env || process.env;
   const fetchImpl = options.fetchImpl || globalThis.fetch;
   const baseUrl = options.baseUrl || env.CI_CONTROL_PLANE_URL || DEFAULT_CONTROL_PLANE_URL;
+  const responsibilityGraph = options.responsibilityGraph || null;
+  const githubAdapter = options.githubAdapter || new GitHubAdapter({
+    fetchImpl: options.githubFetchImpl || globalThis.fetch,
+    tokenProvider: () => env.GITHUB_TOKEN || '',
+    idempotencyStore: options.githubIdempotencyStore,
+    verifyCiAuthorization: options.verifyCiAuthorization,
+  });
+  const capabilityRegistry = new CapabilityRegistry();
+  registerGithubRepositoryCapability(capabilityRegistry, githubAdapter);
+  const githubRepositoryCreateEnabled = !!responsibilityGraph
+    && typeof githubAdapter.canCreateRepository === 'function'
+    && githubAdapter.canCreateRepository();
 
   app.use(express.json({ limit: '64kb' }));
 
@@ -53,6 +70,9 @@ function createCiMcpApp(options = {}) {
       env,
       fetchImpl,
       baseUrl,
+      capabilityRegistry,
+      responsibilityGraph,
+      githubRepositoryCreateEnabled,
     });
     res.set(corsHeaders(req, env));
     if (result.notification || result.response == null) return res.status(result.httpStatus || 202).end();

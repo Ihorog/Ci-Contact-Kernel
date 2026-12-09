@@ -5,6 +5,10 @@ const assert = require('node:assert/strict');
 const request = require('supertest');
 
 const { createCiMcpApp } = require('../src/ciMcpServer');
+const { GitHubAdapter, REPOSITORY_CREATE_ACTION } = require('../src/adapters/githubAdapter');
+const { CapabilityRegistry } = require('../src/capabilityRegistry');
+const { ResponsibilityGraph } = require('../src/ci/responsibilityGraph');
+const { handleCiMcpMessage } = require('../src/ciMcpCore');
 
 function rpc(id, method, params = {}) {
   return { jsonrpc: '2.0', id, method, params };
@@ -46,6 +50,29 @@ function createHarness(env = {}) {
     baseUrl: 'https://ciplus.cimeika.com.ua',
   });
   return { app, calls };
+}
+
+function testResponse(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function testIdempotencyStore() {
+  const entries = new Map();
+  return {
+    async runOnce({ key, fingerprint }, work) {
+      const prior = entries.get(key);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) throw new Error('conflict');
+        return prior.promise;
+      }
+      const entry = { fingerprint, promise: Promise.resolve().then(work) };
+      entries.set(key, entry);
+      return entry.promise;
+    },
+  };
 }
 
 test('Ci MCP initialize negotiates the stable protocol and advertises tools', async () => {
@@ -146,3 +173,198 @@ test('Ci MCP rejects unexpected browser origins', async () => {
   assert.equal(response.status, 403);
   assert.equal(response.body.error, 'Origin not allowed.');
 });
+
+test('repository creation is hidden and fails closed when the approved path is not configured', async () => {
+  const calls = [];
+  const app = createCiMcpApp({
+    env: {
+      CI_MCP_WRITE_ENABLED: 'true',
+      CI_MCP_TOKEN: 'secret',
+      CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
+    },
+    fetchImpl: async (url) => {
+      calls.push(new URL(url).pathname);
+      return testResponse({});
+    },
+    githubFetchImpl: async (url) => {
+      calls.push(new URL(url).pathname);
+      return testResponse({ login: 'Ihorog' });
+    },
+  });
+
+  const list = await request(app)
+    .post('/mcp/ci')
+    .set('Authorization', 'Bearer ' + 'se' + 'cret')
+    .send(rpc(20, 'tools/list'));
+  const names = list.body.result.tools.map((tool) => tool.name);
+  assert.equal(names.includes('github_repository_create'), false);
+
+  const call = await request(app)
+    .post('/mcp/ci')
+    .set('Authorization', 'Bearer ' + 'se' + 'cret')
+    .send(rpc(21, 'tools/call', {
+      name: 'github_repository_create',
+      arguments: { unit_id: 'unit', approval_id: 'approval' },
+    }));
+  assert.equal(call.body.result.isError, true);
+  assert.deepEqual(calls, []);
+});
+
+test('MCP dispatches repository creation only through registered capability and approved Ci path', async () => {
+  const graph = new ResponsibilityGraph();
+  const unit = graph.registerUnit({
+    name: 'github-account',
+    provider: 'github',
+    approval_class: 'critical',
+  });
+  const gate = graph.policyGate(unit.id, REPOSITORY_CREATE_ACTION, {
+    extra: {
+      action: REPOSITORY_CREATE_ACTION,
+      owner: 'Ihorog',
+      name: 'ci-kernel',
+      private: true,
+      task_id: 'mcp-task-111',
+      checkpoint_id: 'mcp-checkpoint-111',
+      operation_id: 'mcp-operation-111',
+    },
+  });
+  graph.approveRequest(gate.approvalRequest.requestId, 'user');
+
+  const githubCalls = [];
+  const app = createCiMcpApp({
+    env: {
+      CI_MCP_WRITE_ENABLED: 'true',
+      CI_MCP_TOKEN: 'secret',
+      CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
+      GITHUB_TOKEN: 'test-only-fake-github-token',
+    },
+    fetchImpl: async () => testResponse({}),
+    githubFetchImpl: async (url, init) => {
+      const path = new URL(url).pathname;
+      githubCalls.push([init.method, path, init.body || null]);
+      if (path === '/user') return testResponse({ login: 'Ihorog' });
+      if (path === '/user/repos') return testResponse({ id: 1 }, 201);
+      return testResponse({ full_name: 'Ihorog/ci-kernel', private: true });
+    },
+    githubIdempotencyStore: testIdempotencyStore(),
+    verifyCiAuthorization: async ({ taskId, checkpointId, operationId, intent, requiredPermissions }) => ({
+      verified: true,
+      taskId,
+      checkpointId,
+      operationId,
+      intent,
+      grantedPermissions: {
+        repoWrite: requiredPermissions.includes('repoWrite'),
+        externalApiWrite: requiredPermissions.includes('externalApiWrite'),
+      },
+    }),
+    responsibilityGraph: graph,
+  });
+
+  const listed = await request(app)
+    .post('/mcp/ci')
+    .set('Authorization', 'Bearer ' + 'se' + 'cret')
+    .send(rpc(22, 'tools/list'));
+  const tool = listed.body.result.tools.find((entry) => entry.name === 'github_repository_create');
+  assert.ok(tool, JSON.stringify(listed.body.result.tools.map((entry) => entry.name)));
+  assert.equal(tool.annotations.readOnlyHint, false);
+  assert.equal(tool.annotations.destructiveHint, true);
+  assert.equal(tool.annotations.idempotentHint, true);
+
+  const result = await request(app)
+    .post('/mcp/ci')
+    .set('Authorization', 'Bearer ' + 'se' + 'cret')
+    .send(rpc(23, 'tools/call', {
+      name: 'github_repository_create',
+      arguments: { unit_id: unit.id, approval_id: gate.approvalRequest.requestId },
+    }));
+
+  assert.equal(result.body.result.isError, false);
+  assert.equal(result.body.result.structuredContent.applied, true);
+  assert.deepEqual(githubCalls.map(([method, path]) => [method, path]), [
+    ['GET', '/user'],
+    ['POST', '/user/repos'],
+    ['GET', '/repos/Ihorog/ci-kernel'],
+  ]);
+  assert.deepEqual(JSON.parse(githubCalls[1][2]), { name: 'ci-kernel', private: true });
+  assert.equal(JSON.stringify(result.body).includes('test-only-fake-github-token'), false);
+});
+
+test('MCP caller cannot override repository target or supply approval booleans', async () => {
+  const graph = new ResponsibilityGraph();
+  const unit = graph.registerUnit({ name: 'github-account', provider: 'github', approval_class: 'critical' });
+  const calls = [];
+  const githubAdapter = new GitHubAdapter({
+    fetchImpl: async (url) => {
+      calls.push(new URL(url).pathname);
+      return testResponse({ login: 'Ihorog' });
+    },
+    tokenProvider: async () => 'fake-github-token',
+    idempotencyStore: testIdempotencyStore(),
+    verifyCiAuthorization: async () => ({ verified: true }),
+  });
+  const app = createCiMcpApp({
+    env: {
+      CI_MCP_WRITE_ENABLED: 'true',
+      CI_MCP_TOKEN: 'secret',
+      CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
+    },
+    githubAdapter,
+    responsibilityGraph: graph,
+  });
+
+  const response = await request(app)
+    .post('/mcp/ci')
+    .set('Authorization', 'Bearer ' + 'se' + 'cret')
+    .send(rpc(24, 'tools/call', {
+      name: 'github_repository_create',
+      arguments: {
+        unit_id: unit.id,
+        approval_id: 'caller-chosen',
+        authorized: true,
+        owner: 'attacker',
+        name: 'public-repo',
+        private: false,
+      },
+    }));
+
+  assert.equal(response.body.result.isError, true);
+  assert.equal(calls.length, 0);
+});
+
+for (const missingPermission of ['repoWrite', 'externalApiWrite']) {
+  test(`MCP rejects registered GitHub capability missing ${missingPermission}`, async () => {
+    let executeCalls = 0;
+    const registry = new CapabilityRegistry();
+    registry.register({
+      toolId: 'github.repository.create',
+      riskClass: 'CRITICAL',
+      requiredPermissionLevel: 'L4_EXTERNAL_API_WRITE',
+      requiredPermissions: ['repoWrite', 'externalApiWrite'].filter((permission) => permission !== missingPermission),
+      execute: async () => {
+        executeCalls += 1;
+        return { applied: true };
+      },
+    });
+
+    const result = await handleCiMcpMessage({
+      message: rpc(25, 'tools/call', {
+        name: 'github_repository_create',
+        arguments: { unit_id: 'github-unit', approval_id: 'approved-request-locator' },
+      }),
+      headers: { authorization: 'Bearer ' + 'se' + 'cret' },
+      env: {
+        CI_MCP_WRITE_ENABLED: 'true',
+        CI_MCP_TOKEN: 'secret',
+        CI_GITHUB_REPOSITORY_CREATE_ENABLED: 'true',
+      },
+      capabilityRegistry: registry,
+      responsibilityGraph: { apply: async () => ({ applied: true }) },
+      githubRepositoryCreateEnabled: true,
+    });
+
+    assert.equal(result.response.result.isError, true);
+    assert.equal(result.response.result.structuredContent.error, 'GitHub repository creation capability is unavailable.');
+    assert.equal(executeCalls, 0);
+  });
+}

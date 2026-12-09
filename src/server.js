@@ -202,7 +202,7 @@ function assertPrivateJournalLocations(grokPaths, staticRoot) {
 function protectStaticJournals(grokPaths, staticRoot) {
   return (req, res, next) => {
     try {
-      const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+      const pathname = decodeURIComponent(req.path);
       const candidate = journalLocation(path.join(staticRoot, pathname));
       for (const file of grokPaths) {
         const journal = journalLocation(file);

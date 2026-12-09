@@ -674,7 +674,8 @@ test('static serving rejects private journal locations and filesystem aliases', 
     const env = {CI_GROK_JOURNAL_PATH:file};
     const app = createApp({env, memoryFilePath:path.join(process.cwd(), 'ci'), grokFetchImpl:async () => {throw Error('network forbidden')}});
     (async () => {
-      for (const url of ['/alias/journal', '/alias/journal.integrity', '/hardlink']) await request(app).get(url).expect(404);
+      for (const url of ['/alias/journal', '/alias/journal.integrity', '/hardlink',
+        '//alias/journal', '//alias/journal.integrity', '//hardlink']) await request(app).get(url).expect(404);
       await request(app).get('/ordinary.txt').expect(200, 'public');
       for (const pathInStatic of [path.join(pub, 'journal'), path.join(pub, 'alias', '..', 'journal')]) {
         let blocked = false;

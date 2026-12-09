@@ -77,20 +77,32 @@ function writeMarker(file, state, initial = false) {
   syncDirectory(path.dirname(file));
 }
 
+function preconditionError(message) {
+  const error = new Error(message);
+  error.code = 'CI_GROK_PRECONDITION';
+  return error;
+}
+
 // Explicit provisioning only: never infer a new history for an existing ledger.
 function provisionGrokJournal(file) {
   if (!path.isAbsolute(file) || path.resolve(file) !== file) throw new Error('invalid journal path');
-  return withLock(file, () => {
+  return withLock(file, markMutation => {
     const state = journalState(file);
-    if (state.bytes !== 0) throw new Error('only a new empty journal can be provisioned');
+    if (state.bytes !== 0) throw preconditionError('only a new empty journal can be provisioned');
+    try {
+      fs.lstatSync(`${file}.integrity`);
+      throw preconditionError('journal already provisioned');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    markMutation();
     const fd = fs.openSync(file, 'r');
     try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     writeMarker(file, state, true);
   });
 }
 
-// The durable lock is also the reconciliation barrier. Never remove it on
-// any error after acquisition; successful unlock is deliberately the last I/O.
+// The durable lock is also the reconciliation barrier after a possible write.
 function withLock(file, fn) {
   const dir = path.dirname(file);
   const lock = `${file}.lock`;
@@ -106,7 +118,14 @@ function withLock(file, fn) {
     throw error;
   }
   syncDirectory(dir);
-  const result = fn();
+  let mutated = false;
+  let result;
+  try {
+    result = fn(() => { mutated = true; });
+  } catch (error) {
+    if (!mutated && error.code === 'CI_GROK_PRECONDITION') fs.rmdirSync(lock);
+    throw error;
+  }
   fs.rmdirSync(lock);
   return result;
 }
@@ -130,17 +149,23 @@ function checkMainJournal(file, state, mainJournal) {
   }
 }
 
-function withJournal(file, fn, mainJournal) {
-  return withLock(file, () => {
+function withJournal(file, fn, mainJournal, settlement = false) {
+  return withLock(file, markMutation => {
+    if (settlement) markMutation();
     const before = journalState(file);
-    checkMainJournal(file, before, mainJournal);
     const markerPath = `${file}.integrity`;
-    const markerStat = fs.lstatSync(markerPath);
+    let markerStat;
+    try { markerStat = fs.lstatSync(markerPath); }
+    catch (error) {
+      if (error.code === 'ENOENT') throw preconditionError('journal not provisioned');
+      throw error;
+    }
     if (!markerStat.isFile() || markerStat.nlink !== 1 || markerStat.size > 1024) throw new Error('invalid integrity marker');
+    checkMainJournal(file, before, mainJournal);
     const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
     if (JSON.stringify(marker) !== JSON.stringify(before)) throw new Error('journal continuity lost');
     const store = new MemoryStore(file);
-    const result = fn(store);
+    const result = fn(store, markMutation);
     const after = journalState(file);
     if (after.dev !== before.dev || after.ino !== before.ino || after.bytes < before.bytes ||
         after.records < before.records) throw new Error('journal identity changed');
@@ -164,10 +189,11 @@ function snapshots(store) {
   return tasks;
 }
 
-function persist(store, task) {
+function persist(store, task, markMutation) {
   const record = { taskId: task.id, taskSnapshot: task };
   const state = journalState(store.filePath);
   if (state.records >= MAX_RECORDS || state.bytes + Buffer.byteLength(JSON.stringify(record) + '\n') > MAX_BYTES) throw new Error('journal limit reached');
+  markMutation();
   store.append(record);
 }
 
@@ -241,7 +267,7 @@ class GrokContact {
     taskId = taskId.toLowerCase();
     let reserved;
     try {
-      reserved = withJournal(config.journal, store => {
+      reserved = withJournal(config.journal, (store, markMutation) => {
         const tasks = snapshots(store);
         const previous = tasks.find(task => task.id === taskId);
         if (previous) return { existing: publicResult(previous, config.key) };
@@ -254,7 +280,7 @@ class GrokContact {
         let nonce;
         do { nonce = crypto.randomBytes(16).toString('hex'); } while (nonce.includes(config.key));
         const task = { id: taskId, kind: 'grok-handshake', status: 'reserved', reservedMicros: config.requestMicros, nonce, policy: config.policy };
-        persist(store, task);
+        persist(store, task, markMutation);
         return { task };
       }, this.mainJournal);
     } catch {
@@ -275,11 +301,11 @@ class GrokContact {
       const deadline = Date.now() + 500;
       while (true) {
         try {
-          withJournal(config.journal, store => {
+          withJournal(config.journal, (store, markMutation) => {
             const latest = snapshots(store).find(item => item.id === task.id);
             if (!latest || latest.status !== 'reserved' || latest.nonce !== task.nonce) throw new Error('reservation changed');
-            persist(store, settled);
-          }, this.mainJournal);
+            persist(store, settled, markMutation);
+          }, this.mainJournal, true);
           break;
         } catch (error) {
           if (error.code !== 'CI_GROK_LOCK_BUSY' || Date.now() >= deadline) throw error;
@@ -288,7 +314,9 @@ class GrokContact {
       }
       return publicResult(settled, config.key);
     } catch {
-      return { task_id: task.id, status: 'uncertain', next_action: 'Reconcile before any retry.' };
+      const result = publicResult({ ...task, status: 'uncertain', providerResponseId: evidence?.providerResponseId }, config.key);
+      if (result.provider_response_id) result.provider_response_id_persisted = false;
+      return result;
     }
   }
 }

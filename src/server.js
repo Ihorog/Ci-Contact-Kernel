@@ -133,7 +133,7 @@ function requireMaintainerAuth(env, rateLimiter, bucketPath) {
 // directories cannot evade the pre-construction collision check.
 function journalLocation(file) {
   if (typeof file !== 'string' || !file) throw new Error('Journal identity unavailable');
-  const absolute = path.resolve(file);
+  const absolute = path.isAbsolute(file) ? file : `${process.cwd()}${path.sep}${file}`;
   let probe = absolute;
   const missing = [];
   while (true) {
@@ -183,18 +183,58 @@ function assertJournalIsolation(grokPaths, ciPaths) {
   }
 }
 
+function withinPath(file, root) {
+  const relative = path.relative(root, file);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function assertPrivateJournalLocations(grokPaths, staticRoot) {
+  const root = journalLocation(staticRoot).resolved;
+  for (const file of grokPaths) {
+    for (const protectedPath of [file, `${file}.integrity`, `${file}.lock`]) {
+      if (withinPath(journalLocation(protectedPath).resolved, root)) {
+        throw new Error('Grok journal must be outside static root');
+      }
+    }
+  }
+}
+
+function protectStaticJournals(grokPaths, staticRoot) {
+  return (req, res, next) => {
+    try {
+      const pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+      const candidate = journalLocation(path.join(staticRoot, pathname));
+      for (const file of grokPaths) {
+        const journal = journalLocation(file);
+        const marker = journalLocation(`${file}.integrity`);
+        const lock = journalLocation(`${file}.lock`);
+        if ([journal, marker, lock].some(protectedFile =>
+          candidate.resolved === protectedFile.resolved ||
+          (candidate.stat && protectedFile.stat && candidate.stat.dev === protectedFile.stat.dev && candidate.stat.ino === protectedFile.stat.ino)) ||
+          withinPath(candidate.resolved, lock.resolved) ||
+          candidate.resolved.startsWith(`${marker.resolved}.`)) return res.sendStatus(404);
+      }
+      return next();
+    } catch {
+      return res.sendStatus(404);
+    }
+  };
+}
+
 function createApp(options = {}) {
   const runtimeEnv = options.env || process.env;
   const grok = options.grokContact || new GrokContact({ env: runtimeEnv, fetchImpl: options.grokFetchImpl });
   if (!(grok instanceof GrokContact)) throw new TypeError('Invalid Grok contact');
   const grokPaths = [...new Set([runtimeEnv.CI_GROK_JOURNAL_PATH, grok.env.CI_GROK_JOURNAL_PATH]
     .filter(value => typeof value === 'string' && value.length))];
+  const staticRoot = path.resolve(process.cwd(), 'public');
   if (grokPaths.length) {
     const ciPaths = [
       options.orchestrator ? injectedJournalPath(options.orchestrator.memoryStore) : orchestratorMemoryFilePath(options),
       options.kernel ? injectedJournalPath(options.kernel.memoryStore) : kernelMemoryFilePath(options),
     ];
     assertJournalIsolation(grokPaths, ciPaths);
+    assertPrivateJournalLocations(grokPaths, staticRoot);
   }
   const orchestrator = options.orchestrator || new CiOrchestrator(options);
   const kernel = options.kernel || createKernel(options);
@@ -216,7 +256,8 @@ function createApp(options = {}) {
       req.rawBody = Buffer.from(buf);
     },
   }));
-  app.use(express.static(path.resolve(process.cwd(), 'public')));
+  if (grokPaths.length) app.use(protectStaticJournals(grokPaths, staticRoot));
+  app.use(express.static(staticRoot));
   app.use('/ci', (req, res, next) => req.path.startsWith('/maintainer/')
     ? next()
     : ciRateLimiter(req, res, next));
@@ -509,17 +550,30 @@ function createApp(options = {}) {
   return app;
 }
 
-const app = createApp({ startWorker: require.main === module });
-
 if (require.main === module) {
+  const app = createApp({ startWorker: true });
   const port = Number(process.env.PORT || 3000);
   app.listen(port, () => {
     console.log(`Ci Contact Kernel listening on port ${port}`);
   });
 }
 
+let defaultApp;
+function getDefaultApp() {
+  if (!defaultApp) defaultApp = createApp();
+  return defaultApp;
+}
+function app(...args) {
+  return getDefaultApp()(...args);
+}
 app.createApp = createApp;
 app.taskSummary = taskSummary;
 app.createSimpleRateLimiter = createSimpleRateLimiter;
-
-module.exports = app;
+module.exports = new Proxy(app, {
+  get(target, key, receiver) {
+    return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : Reflect.get(getDefaultApp(), key);
+  },
+  set(target, key, value, receiver) {
+    return Reflect.has(target, key) ? Reflect.set(target, key, value, receiver) : Reflect.set(getDefaultApp(), key, value);
+  },
+});

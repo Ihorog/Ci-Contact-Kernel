@@ -43,9 +43,17 @@ def _json_request(url, payload, timeout=45):
         return json.loads(response.read().decode("utf-8"))
 
 
+def _chat_requested(text):
+    return bool(re.fullmatch(
+        r"(?:будь ласка[, ]+)?(?:відкрий|відкрити|запусти|покажи|open|launch)\s+"
+        r"(?:чат(?:\s+(?:із|з))?\s+)?(?:gpt|chatgpt|чат|чатгпт|джипіті)[.!?]?",
+        text.strip(), re.IGNORECASE,
+    ))
+
+
 def _fallback(text):
     low = text.lower().strip()
-    if any(token in low for token in ("chatgpt", "gpt", "чат gpt", "чатгпт")):
+    if _chat_requested(text):
         return {"action": "open_gpt", "answer": "", "query": text, "media_kind": "any", "requires_confirmation": False}
     if any(token in low for token in ("фото", "фотограф", "знімк")):
         return {"action": "media_search", "answer": "", "query": text, "media_kind": "photo", "requires_confirmation": False}
@@ -57,16 +65,20 @@ def _fallback(text):
         return {"action": "previous", "answer": "", "query": text, "media_kind": "any", "requires_confirmation": False}
     if "далі" in low or "вперед" in low:
         return {"action": "next", "answer": "", "query": text, "media_kind": "any", "requires_confirmation": False}
-    return {"action": "open_gpt", "answer": "", "query": text, "media_kind": "any", "requires_confirmation": False}
+    return {"action": "answer", "answer": "Не вдалося опрацювати запит у Ci.", "query": text, "media_kind": "any", "requires_confirmation": False}
 
-def resolve_intent(text):
+def resolve_intent(text, context=None):
+    if _chat_requested(text):
+        return _fallback(text)
+    context = context or {}
+    relevant = {key: context[key] for key in ("locale", "surface", "verified_resources") if context.get(key)}
     payload = {
         "model": MODEL,
         "stream": False,
         "format": "json",
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": text},
+            {"role": "user", "content": json.dumps({"request": text, "context": relevant}, ensure_ascii=False)},
         ],
         "options": {"temperature": 0.15},
     }
@@ -74,6 +86,8 @@ def resolve_intent(text):
         raw = _json_request(OLLAMA_URL, payload)
         content = raw.get("message", {}).get("content", "")
         result = json.loads(content)
+        if result.get("action") == "open_gpt":
+            return _fallback(text)
         result.setdefault("action", "answer")
         result.setdefault("answer", "")
         result.setdefault("query", text)
@@ -252,7 +266,7 @@ def _finalize_result(result, context=None):
     return result
 
 def process_intent(text, context=None):
-    result = resolve_intent(text)
+    result = resolve_intent(text, context)
     action = result.get("action")
     if action == "vault_list":
         listing = _vault_list("")

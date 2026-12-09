@@ -218,9 +218,6 @@ public final class CiOverlayService extends Service {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
         windowManager.addView(ciLogo, logoParams);
         applyStateVisual(false);
-        if (overlayState != OverlayState.HIDDEN) {
-            showWatchHalo();
-        }
     }
 
     private WindowManager.LayoutParams overlayParams(int width, int height, int x, int y, int flags) {
@@ -256,7 +253,10 @@ public final class CiOverlayService extends Service {
                 lastGestureAngle = Math.atan2(event.getRawY() - gestureCenterY, event.getRawX() - gestureCenterX);
                 accumulatedGestureAngle = 0d;
                 gestureAngleSamples = 0;
-                pendingLongPress = this::enterMoveMode;
+                pendingLongPress = () -> {
+                    longPressTriggered = true;
+                    vibrate();
+                };
                 handler.postDelayed(pendingLongPress, LONG_PRESS_MS);
                 return true;
 
@@ -264,6 +264,9 @@ public final class CiOverlayService extends Service {
                 float moveDx = event.getRawX() - downRawX;
                 float moveDy = event.getRawY() - downRawY;
                 double moveDistance = Math.hypot(moveDx, moveDy);
+                if (longPressTriggered && overlayState != OverlayState.MOVE && moveDistance > touchSlop) {
+                    enterMoveMode();
+                }
                 if (overlayState != OverlayState.MOVE) updateCircularGesture(event.getRawX(), event.getRawY());
                 if (overlayState == OverlayState.MOVE) {
                     dragging = true;
@@ -281,6 +284,9 @@ public final class CiOverlayService extends Service {
                 double distance = Math.hypot(dx, dy);
                 if (overlayState == OverlayState.MOVE) {
                     finishMove();
+                } else if (longPressTriggered && distance <= touchSlop) {
+                    if (watchHalo != null && watchHalo.isVisible()) clearWatchHalo();
+                    else showWatchHalo();
                 } else if (isCircularGesture() && duration <= 1800L) {
                     animateCircularGesture(accumulatedGestureAngle > 0d);
                 } else if (distance <= touchSlop && duration < 650) {
@@ -341,8 +347,7 @@ public final class CiOverlayService extends Service {
                 pulseResult();
                 return;
             }
-            showWatchHalo();
-            pulseResult();
+            performCiClick();
         };
         handler.postDelayed(pendingSingleTap, DOUBLE_TAP_MS);
     }
@@ -503,12 +508,6 @@ public final class CiOverlayService extends Service {
             prefs.edit().putString(PREF_STATE, next.name()).apply();
         }
         applyStateVisual(true);
-        if (next != OverlayState.HIDDEN
-                && watchHalo != null
-                && !watchHalo.isVisible()
-                && pointParams != null) {
-            showWatchHalo();
-        }
     }
 
     private void applyStateVisual(boolean animate) {
@@ -977,7 +976,6 @@ public final class CiOverlayService extends Service {
     }
 
     private void handleVoiceListening(boolean listening) {
-        showWatchHalo();
         if (watchHalo != null && watchHalo.isVisible()) {
             watchHalo.setVoiceState(listening
                     ? CiWatchHalo.STATE_LISTENING
@@ -1128,6 +1126,13 @@ public final class CiOverlayService extends Service {
     }
 
     private void handleVoiceError(String error) {
+        String message;
+        if ("speech_no_input".equals(error)) message = "Не вдалося розпізнати фразу. Спробуй ще раз.";
+        else if ("speech_busy".equals(error)) message = "Служба розпізнавання зайнята. Спробуй ще раз.";
+        else if ("microphone_permission_required".equals(error)) message = "Для голосової команди потрібен доступ до мікрофона.";
+        else if (error.startsWith("local_ai_error")) message = "Не вдалося отримати відповідь Ci.";
+        else message = "Голосовий ввід недоступний.";
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
         if (watchHalo != null && watchHalo.isVisible()) {
             watchHalo.setVoiceState(CiWatchHalo.STATE_ERROR);
         }
@@ -1205,7 +1210,6 @@ public final class CiOverlayService extends Service {
     private void showLogo() {
         if (ciLogo == null) return;
         applyStateVisual(true);
-        showWatchHalo();
     }
 
     private void showWatchHalo() {

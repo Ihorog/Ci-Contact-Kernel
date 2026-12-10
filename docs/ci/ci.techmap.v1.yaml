@@ -1,0 +1,412 @@
+# Технологічна карта системи Сі (ci.techmap.v1)
+# Лише імена змінних середовища; жодних значень секретів. Класифікація, власники-боти й кроки — ПРОПОЗИЦІЇ.
+# Перевіряється: python3 validate.py
+
+meta:
+  schema: ci.techmap.v1
+  version: 0.1.0
+  date: "2026-12-10"
+  timezone: Europe/Kyiv (UTC+2)
+  language: uk
+  status: for_review
+  author: Grok Bot (виконавець), на запит Ігоря
+  sources:
+    - { id: S1, kind: live_endpoint, ref: "https://api.cimeika.com.ua/openapi.json", note: "108 операцій, v4.0.0; GET без автентифікації" }
+    - { id: S2, kind: live_endpoint, ref: "https://ciplus.cimeika.com.ua/ci/status", note: "Worker Contact Kernel" }
+    - { id: S3, kind: live_endpoint, ref: "https://ci-link.vercel.app/ci", note: "контракт ci-link/supabase-v1" }
+    - { id: S4, kind: live_endpoint, ref: "https://cimoment.com/api/health", note: "Ci Moment, deploymentSha 61c553c" }
+    - { id: S5, kind: live_endpoint, ref: "https://cit-xi.vercel.app/openapi.json" }
+    - { id: S6, kind: vercel_cli, ref: "vercel project ls / ls / inspect / env ls (лише імена) / logs, команда cimeika", note: "користувач ihorog, лише читання" }
+    - { id: S7, kind: runtime_log, ref: "ci-contact-kernel, production-деплой ke63y8xdo: ENOENT mkdir /var/task/data", note: "src/ci/kernel.js:228" }
+    - { id: S8, kind: github_repo, ref: "Ihorog/ci_gitapi (приватний), коди app/middleware/auth.py, app/core.py, маршрути й хаби" }
+    - { id: S9, kind: github_repo, ref: "Ihorog/Ci-Contact-Kernel, main ce0aed0: src/server.js, src/ciLink.mjs, operator-node/*, docs/ci/*, wrangler.jsonc" }
+    - { id: S10, kind: local_artifact, ref: "/workspace/ci-field/opt-002/ (реконструкція ci.field.exchange.v1)" }
+    - { id: S11, kind: local_artifact, ref: "/workspace/ci-pay-probe/ (щоденна перевірка Ci Pay)" }
+    - { id: S12, kind: spec_page, ref: "Ci API — специфікація v0.1 (Page)", note: "розділи 1–8; з нього походять G1–G12" }
+  notes:
+    - "Живий статус перевірено 10.12.2026 о 15:21–15:22 (Київ), де не сказано інше; частину рядків узято з перевірки 02:24–02:33."
+    - "Усі вибірки наживо — GET без автентифікації; POST/PUT/DELETE не викликалися."
+    - "Ідентифікатори: C — компонент, I — інтерфейс, FL — потік, D — зовнішня залежність, G — прогалина, U — невідоме."
+
+classifier:
+  notation: "1·11·111·11·1"
+  status: proposal
+  note: "Співвіднесення компонентів із дев'ятьма ознаками — пропозиція для правки Ігоря, не затверджена класифікація. Клітинки (рядок,стовпець) узято з розкладки в чаті."
+  layers:
+    - { id: "L-2", name: "1", width: 1, cells: ["(1,3)"] }
+    - { id: "L-1", name: "11", width: 2, cells: ["(1,2)", "(2,3)"] }
+    - { id: "L0", name: "111 (вісь)", width: 3, cells: ["(1,1)", "(2,2)", "(3,3)"] }
+    - { id: "L+1", name: "11", width: 2, cells: ["(2,1)", "(3,2)"] }
+    - { id: "L+2", name: "1", width: 1, cells: ["(3,1)"] }
+  features:
+    - { id: umovy, name: Умови, cell: "(1,3)", layer: "L-2", meaning_in_ci_api: "Спостережуване тло: health і status-маршрути, готовність" }
+    - { id: velychyna, name: Величина, cell: "(1,2)", layer: "L-1", meaning_in_ci_api: "Обсяги й метрики: статистика, воронка, KPI" }
+    - { id: vzaiemodiia, name: Величина взаємодії, cell: "(2,3)", layer: "L-1", meaning_in_ci_api: "Обмін між компонентами: Ci Link, MCP, вебхуки, ci.field.exchange" }
+    - { id: mezha, name: Межа, cell: "(1,1)", layer: "L0", axis: true, meaning_in_ci_api: "Хто й що може: автентифікація, дозволи, підписи" }
+    - { id: napriam, name: Напрям, cell: "(2,2)", layer: "L0", axis: true, meaning_in_ci_api: "Куди йде команда: класифікація, маршрут, оркестрація" }
+    - { id: stiikist, name: Стійкість, cell: "(3,3)", layer: "L0", axis: true, meaning_in_ci_api: "Витримує збій: дрейф, контракти, надійність, проби" }
+    - { id: pozytsiia, name: Позиція, cell: "(2,1)", layer: "L+1", meaning_in_ci_api: "Де що лежить: реєстри сервісів, інтерфейси користувача" }
+    - { id: zmina, name: Зміна, cell: "(3,2)", layer: "L+1", meaning_in_ci_api: "Що змінює світ: деплої, записи, платіжні транзакції, виконання команд" }
+    - { id: chas, name: Час, cell: "(3,1)", layer: "L+2", meaning_in_ci_api: "Події в часі й пам'ять: історія, аудит, легенди" }
+
+components:
+  - id: C1
+    name: Ci GitAPI
+    kind: core
+    role: "Шлюз авторизації й координації: стан, дрейф, контракти, пам'ять, оркестрація, проксі git і logic, edge dispatch, вебхуки GitHub"
+    layer: "L0"
+    feature: mezha
+    secondary_features: [napriam, stiikist]
+    repo: Ihorog/ci_gitapi
+    repo_visibility: private
+    deploy_target: "Vercel, проєкт ci-gitapi-prod, FastAPI; останній деплой 2026-12-09 22:35 (Київ)"
+    domain: api.cimeika.com.ua
+    runtime: "Python 3 / FastAPI на Vercel Serverless"
+    status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "/health 200 healthy v4.0.0; supabase ok; /hf/status operational; /v1/ecosystem 401 без токена" }
+    owner_bot: { name: "СяЄ", proposed: true }
+    env_vars: [GITHUB_APP_ID, GITHUB_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET, ENCRYPTION_KEY, SUPABASE_URL, SUPABASE_KEY, SUPABASE_SERVICE_ROLE_KEY, DATABASE_URL, DATABASE_URL_UNPOOLED, POSTGRES_URL, POSTGRES_URL_NON_POOLING, POSTGRES_PRISMA_URL, POSTGRES_HOST, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DATABASE, PGHOST, PGHOST_UNPOOLED, PGUSER, PGPASSWORD, PGDATABASE, ENVIRONMENT, CI_EDGE_URL, CI_EDGE_TOKEN, CI_EDGE_DISPATCH_SECRET, CI_EDGE_TIMEOUT_SECONDS, XAI_API_KEY, VERCEL_TOKEN]
+    notes: "Останні шість імен (CI_EDGE_*, XAI_API_KEY, VERCEL_TOKEN) є в .env.example, але відсутні серед змінних Vercel-проєкту."
+
+  - id: C2
+    name: "Ci+ Contact Kernel (Worker)"
+    kind: service
+    role: "Канонічне ядро контакту: прийом сигналів і завдань, класифікація, маршрут, permission gate L0–L5, MCP /mcp/ci, Ci Link /ci, Водяний, Keenetic-проксі"
+    layer: "L0"
+    feature: napriam
+    secondary_features: [mezha, umovy]
+    repo: Ihorog/Ci-Contact-Kernel
+    repo_visibility: public
+    deploy_target: "Cloudflare Worker (wrangler.jsonc, main src/workerWithCiMcp.mjs), маршрут ciplus.cimeika.com.ua/*"
+    domain: ciplus.cimeika.com.ua
+    runtime: "Cloudflare Workers; сховище лише в пам'яті ізоляту (durableStorage false)"
+    status: { state: degraded, checked_at: "2026-12-10T15:21:00+02:00", evidence: "/ci/status 200, queueDepth 0; storage isolate-memory, durableStorage false; /ci/registry/repos і /ci/digest 404; /cigrafin/* 503" }
+    owner_bot: { name: "Ci Оператор", proposed: true }
+    env_vars: [CI_MAINTAINER_TOKEN, CI_MCP_TOKEN, CI_MCP_WRITE_ENABLED, CI_MCP_ALLOWED_ORIGINS, CI_CONTROL_PLANE_URL, CI_LINK_TOKEN, CI_MEMORY_KV, CI_NATIVE_CONTACT_ENABLED, CI_NATIVE_CONTACT_BINDINGS, CI_KEENETIC_PROXY_KEY, KEENETIC_MCP_URL, VODYANYI_TRIGGER_SECRET, VODYANYI_EXECUTOR_URL, VODYANYI_EXECUTOR_TOKEN, VODYANYI_EXECUTOR_TIMEOUT_MS, VODYANYI_STANDARD_PROFILE_JSON, VODYANYI_MAX_QUOTE_AGE_SECONDS, VODYANYI_ORDER_COOLDOWN_HOURS, CIGRAFIN_GITHUB_TOKEN, CIGRAFIN_WEBHOOK_SECRET, CIGRAFIN_SOURCE_REPO, CIGRAFIN_SOURCE_REF, CIGRAFIN_SOURCE_PATH, CIGRAFIN_MAX_BLOB_BYTES, CIGRAFIN_NODE_BASE_URL]
+    notes: "Версія коду, що крутиться на Worker, невідома: вона відстає від main (немає частини маршрутів Node-сервера)."
+
+  - id: C2b
+    name: "Contact Kernel на Vercel (дзеркало)"
+    kind: service
+    role: "Node/Express-розгортання того ж коду (src/server.js, src/ciMcpServer.js)"
+    layer: "L0"
+    feature: napriam
+    secondary_features: [stiikist]
+    part_of: C2
+    repo: Ihorog/Ci-Contact-Kernel
+    repo_visibility: public
+    deploy_target: "Vercel, проєкт ci-contact-kernel; production ke63y8xdo, коміт main ce0aed0, збірка 2026-12-09 ≈17:44 UTC"
+    domain: ci-contact-kernel.vercel.app
+    runtime: "Node.js 24 / Express 5 на Vercel Serverless (builds у vercel.json)"
+    status: { state: down, checked_at: "2026-12-10T15:21:00+02:00", evidence: "GET /api/health → 500 FUNCTION_INVOCATION_FAILED; лог: ENOENT mkdir '/var/task/data' у src/ci/kernel.js:228 (MemoryStore у createKernel)" }
+    owner_bot: { name: "Ci Оператор", proposed: true }
+    env_vars: []
+    notes: "У Vercel-проєкті немає жодної змінної середовища."
+
+  - id: C3
+    name: "Ci Link"
+    kind: service
+    role: "Єдина точка контакту клієнта з Ci+ (режими contact, sync, status); Action для ChatGPT"
+    layer: "L-1"
+    feature: vzaiemodiia
+    secondary_features: [mezha]
+    repo: Ihorog/Ci-Contact-Kernel
+    repo_visibility: public
+    deploy_target: "Два розгортання: маршрут /ci у Worker C2 (src/ciLink.mjs) та Vercel-проєкт ci-link"
+    domain: ci-link.vercel.app
+    runtime: "Cloudflare Worker і Vercel Edge/Serverless; Vercel-версія працює з леджером Supabase"
+    status: { state: degraded, checked_at: "2026-12-10T15:21:00+02:00", evidence: "Vercel GET /ci 200 (ci-link/supabase-v1, VERIFIED_INTAKE, writableAuthority false); корінь 404; Worker GET /ci 404" }
+    owner_bot: { name: "Cilink", proposed: true }
+    env_vars: [CI_LINK_TOKEN, CI_MCP_TOKEN, CI_MEMORY_KV]
+    notes: "Назви змінних — за кодом Worker; змінних у Vercel-проєкті ci-link не виявлено."
+
+  - id: C4
+    name: "Ci Operator queue (Orange)"
+    kind: service
+    role: "Виконання команд ci.operator.command/v1 на вузлі Orange: health, metrics, status, acceptance, self-update, release; телеметрія"
+    layer: "L+1"
+    feature: zmina
+    secondary_features: [stiikist]
+    repo: Ihorog/Ci-Contact-Kernel
+    repo_visibility: public
+    deploy_target: "Orange Pi (локально), каталог operator-node/; шлях на вузлі в коді: /home/kazkar/cit/modules/ci_operator"
+    domain: null
+    runtime: "Python 3 на Orange Pi; локальний health http://127.0.0.1:8796/operator/health"
+    status: { state: unknown, checked_at: "2026-12-10T15:21:00+02:00", evidence: "зовнішнього health-маршруту немає; перевірка можлива лише з вузла" }
+    owner_bot: { name: "Ci Оператор", proposed: true }
+    env_vars: []
+
+  - id: C5
+    name: "Ci Moment API"
+    kind: service
+    role: "Продуктовий API Ci Moment: checkout, сесії, події, реферали, керування розповсюдженням, платіжні маршрути"
+    layer: "L+1"
+    feature: zmina
+    secondary_features: [velychyna, chas]
+    repo: Ihorog/ci-moment-v2
+    repo_visibility: private
+    deploy_target: "Vercel, проєкт ci-moment, Next.js; деплой 2026-12-10 ≈09:00 (Київ), deploymentSha 61c553c"
+    domain: cimoment.com
+    runtime: "Next.js на Vercel Serverless"
+    status: { state: ok, checked_at: "2026-12-10T15:22:00+02:00", evidence: "/api/health ok, persistenceReady true; /api/payment/paddle/webhook 200" }
+    owner_bot: { name: "сі", proposed: true }
+    env_vars: [PADDLE_API_KEY, PADDLE_CLIENT_TOKEN, PADDLE_WEBHOOK_SECRET, PADDLE_CI_MOMENT_PRICE_ID, CI_PADDLE_ENV, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, CI_PAYPAL_ENV, CI_PUBLIC_CHECKOUT_ENABLED, CI_PUBLIC_CARD_CHECKOUT_ENABLED, CI_LIVE_SETTLEMENT_CONFIRMED, CI_PADDLE_LIVE_SETTLEMENT_CONFIRMED, CI_CHECKOUT_URL, CI_INTERNAL_E2E_SECRET, CI_INTERNAL_E2E_CHECKOUT_URL, CI_MOMENT_CONTROL_SECRET, CI_DISTRIBUTION_CONTROL_SECRET, CI_DISTRIBUTION_DISPATCH_ENABLED, CI_PERSONAL_BRIDGE_KEY_ID, CI_TELEGRAM_BOT_TOKEN, CI_TELEGRAM_CHANNEL_ID, CI_VOICE_ENABLED, CI_VOICE_MODEL, CI_VOICE_NAME, CRON_SECRET, NEXT_PUBLIC_SITE_URL, NEXT_PUBLIC_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_JWT_SECRET, POSTGRES_URL, POSTGRES_URL_NON_POOLING, POSTGRES_PRISMA_URL, POSTGRES_HOST, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DATABASE]
+    notes: "Список маршрутів узято з локальної копії ci-moment-v2 від 2026-10-06; вона не збігається з деплоєм 61c553c."
+
+  - id: C5p
+    name: "Ci Pay"
+    kind: logical
+    role: "Платіжний контур Ci Moment: checkout Paddle (основний) і PayPal, вебхуки, сповіщення про збої"
+    layer: "L0"
+    feature: stiikist
+    secondary_features: [zmina]
+    part_of: C5
+    repo: Ihorog/ci-moment-v2
+    repo_visibility: private
+    deploy_target: "У складі C5: маршрути /api/payment/paddle/* і /api/payment/paypal/*"
+    domain: cimoment.com
+    runtime: "Next.js Route Handlers; Paddle.js на клієнті"
+    status: { state: ok, checked_at: "2026-12-10T15:22:00+02:00", evidence: "paddle/webhook GET 200 (signatureVerification true); 09.12 після заміни live-ключа пройшли 6 перевірок: транзакція на $17, сторінка оплати, домени, Apple Pay" }
+    owner_bot: { name: "Сі Pay", proposed: true, new_bot: true }
+    env_vars: [PADDLE_API_KEY, PADDLE_CLIENT_TOKEN, PADDLE_WEBHOOK_SECRET, PADDLE_CI_MOMENT_PRICE_ID, CI_PADDLE_ENV, PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET, PAYPAL_WEBHOOK_ID, CI_PAYPAL_ENV]
+    notes: "Новий live-ключ Paddle діє до 2027-03-09."
+
+  - id: C6
+    name: "cit"
+    kind: support
+    role: "FastAPI «Cimeika API»: Казкар, легенди, поради; у реєстрі C1 названий «CI home copilot»"
+    layer: "L+2"
+    feature: chas
+    repo: Ihorog/cit
+    repo_visibility: public
+    deploy_target: "Vercel, проєкт cit (Flask-пресет); деплой 2026-12-07"
+    domain: cit-xi.vercel.app
+    runtime: "Python на Vercel Serverless; дані в DynamoDB (за змінними)"
+    status: { state: degraded, checked_at: "2026-12-10T15:21:00+02:00", evidence: "cit-xi.vercel.app/health 200; cit.cimeika.com.ua (адреса з реєстру C1) — немає з'єднання" }
+    owner_bot: { name: "не визначено", proposed: true }
+    env_vars: [AWS_ACCOUNT_ID, AWS_REGION, AWS_ROLE_ARN, AWS_RESOURCE_ARN, DYNAMODB_TABLE_NAME, DYNAMODB_TABLE_PARTITION_KEY]
+
+  - id: C7
+    name: "Hugging Face Space (cimeika-api)"
+    kind: support
+    role: "Зовнішній бекенд; C1 проксіює через /hf/proxy/{path}"
+    layer: "L-1"
+    feature: velychyna
+    repo: null
+    repo_visibility: unknown
+    deploy_target: "Hugging Face Space"
+    domain: ihorog-cimeika-api.hf.space
+    runtime: "невідомо"
+    status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "корінь 200; C1 /hf/status тепер operational (о 02:25 було ok:false)" }
+    owner_bot: { name: "не визначено", proposed: true }
+    env_vars: []
+
+  - id: C8
+    name: "frontend (cimeika.com.ua)"
+    kind: client
+    role: "Клієнтський застосунок (Vite SPA); споживає API, серверних маршрутів не виявлено"
+    layer: "L+1"
+    feature: pozytsiia
+    repo: null
+    repo_visibility: unknown
+    deploy_target: "Vercel, проєкт frontend, коренева тека web; деплой 2026-12-05"
+    domain: cimeika.com.ua
+    runtime: "Vite, статичний фронтенд"
+    status: { state: ok, checked_at: "2026-12-10T15:22:00+02:00", evidence: "GET / 200" }
+    owner_bot: { name: "СіЯ", proposed: true }
+    env_vars: [NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_ANON_KEY]
+
+  - id: C9
+    name: "ci-plus (віджет Ci+)"
+    kind: client
+    role: "Статичний PWA-віджет контакту з Ci+"
+    layer: "L-1"
+    feature: vzaiemodiia
+    repo: null
+    repo_visibility: unknown
+    deploy_target: "Vercel, проєкт ci-plus; деплой 106 днів тому"
+    domain: ci-plus.vercel.app
+    runtime: "статика"
+    status: { state: ok, checked_at: "2026-12-10T15:22:00+02:00", evidence: "GET / 200; /ci та /ci/status — 404" }
+    owner_bot: { name: "Cilink", proposed: true }
+    env_vars: []
+
+  - id: C10
+    name: "Ci.FIELD (цикл обміну)"
+    kind: logical
+    role: "Поле обміну між координатором і виконавцями: запит → виконання → незалежна перевірка → ручний імпорт"
+    layer: "L-1"
+    feature: vzaiemodiia
+    repo: null
+    repo_visibility: unknown
+    deploy_target: "невідомо: місце життя Ci.FIELD не названо"
+    domain: null
+    runtime: "невідомо; автоімпорту JSON немає, імпорт ручний"
+    status: { state: unknown, checked_at: "2026-12-10T15:21:00+02:00", evidence: "тестовий обмін 09.12 пройшов (request_id збігся, гілка й коміт підтверджені в GitHub), але схему відновлено, оригіналу не знайдено" }
+    owner_bot: { name: "Grok Bot", proposed: true }
+    env_vars: []
+
+  - id: C11
+    name: "Ci Pay probe і сповіщення"
+    kind: tooling
+    role: "Щоденна перевірка оплати (до полів картки й доменів Paddle), листи Paddle про збої з ретрансляцією"
+    layer: "L-2"
+    feature: umovy
+    secondary_features: [stiikist]
+    repo: null
+    repo_visibility: unknown
+    deploy_target: "Скрипт /workspace/ci-pay-probe/probe.py на box; рутини ci-pay-daily-probe (07:30 Київ) і ci-pay-paddle-alerts; Paddle destination «Ci Pay alerts»"
+    domain: null
+    runtime: "Python 3 на box; рутини агента"
+    status: { state: ok, checked_at: "2026-12-10T15:22:00+02:00", evidence: "рутини активні за даними попередньої роботи; сьогоднішній прогін probe у цій сесії не перевірявся" }
+    owner_bot: { name: "Сі Pay", proposed: true, new_bot: true }
+    env_vars: []
+
+interfaces:
+  - { id: I1, component: C1, name: "OpenAPI Ci GitAPI", kind: openapi, method: GET, path: /openapi.json, schema_id: "openapi-3.1.0/CI-GitAPI-4.0.0", auth: [none], verified: confirmed, note: "108 операцій, 38 схем; розділу securitySchemes немає" }
+  - { id: I2, component: C1, name: "Health", kind: health, method: GET, path: /health, auth: [none], verified: confirmed }
+  - { id: I3, component: C1, name: "Статус шлюзу", kind: health, method: GET, path: /v1/status, auth: [none], verified: confirmed }
+  - { id: I4, component: C1, name: "Health з деталями", kind: health, method: GET, path: /health/details, auth: [none], verified: confirmed }
+  - { id: I5, component: C1, name: "Захищена поверхня /v1/*", kind: http, method: ANY, path: /v1/, auth: [supabase_jwt], verified: confirmed, note: "Bearer-токен Supabase + RPC ci_authorize; право за шляхом: audit.read, device.control, automation.run, state.read, state.write, config.manage; 401 без токена підтверджено" }
+  - { id: I6, component: C1, name: "Edge dispatch", kind: http, method: POST, path: /v1/edge/dispatch, schema_id: EdgeDispatchRequest, auth: [supabase_jwt], verified: by_code, note: "поля cmd, type, target, priority, context, request_id (≤128, за замовчуванням UUID4), fallback_to_queue; відповідь status delivered|queued|failed" }
+  - { id: I7, component: C1, name: "Ci engine: evaluate", kind: http, method: POST, path: /v1/ci/evaluate, schema_id: CiEvaluateRequest, auth: [supabase_jwt], verified: by_code, note: "GET /v1/ci/spec|matrix|health дають 401 без токена (підтверджено)" }
+  - { id: I8, component: C1, name: "Пам'ять: запис фрагмента", kind: http, method: POST, path: /memory/save, schema_id: SaveFragmentRequest, auth: [none], verified: by_code, note: "заголовок x-ci-key оголошено, але в коді не перевіряється (G2); наживо не перевірялося" }
+  - { id: I9, component: C1, name: "Пам'ять: статус", kind: health, method: GET, path: /memory/status, auth: [none], verified: confirmed }
+  - { id: I10, component: C1, name: "Політики контролю", kind: http, method: "GET|POST", path: /control/policies, auth: [x_ci_key], verified: confirmed, note: "403 без ключа; X-CI-KEY = ENCRYPTION_KEY" }
+  - { id: I11, component: C1, name: "Вебхук GitHub", kind: webhook, method: POST, path: /webhooks/github, schema_id: "github.webhook/x-hub-signature-256", auth: [hmac_signature], verified: by_code, note: "також /webhooks і /github/webhook" }
+  - { id: I12, component: C1, name: "Реєстр сервісів", kind: http, method: GET, path: /api/v1/services, auth: [none], verified: confirmed, note: "9 записів, частина застаріла (G4)" }
+  - { id: I13, component: C2, name: "Статус ядра", kind: health, method: GET, path: /ci/status, auth: [none], verified: confirmed }
+  - { id: I14, component: C2, name: "Прийом сигналу", kind: http, method: POST, path: /ci/signal, auth: [none], verified: by_code, note: "202 {task}; ідемпотентність: Idempotency-Key | idempotencyKey | signalId" }
+  - { id: I15, component: C2, name: "Створення завдання", kind: http, method: POST, path: /ci/task, auth: [none], verified: by_code, note: "201 {task}; доступ керується permission gate L0–L5" }
+  - { id: I16, component: C2, name: "Maintainer intake", kind: http, method: POST, path: /ci/maintainer/intake, auth: [maintainer_token], verified: by_code, note: "Bearer або x-ci-maintainer-token; лише Node-сервер" }
+  - { id: I17, component: C2, name: "MCP Ci+", kind: mcp, method: POST, path: /mcp/ci, schema_id: "mcp:ci-plus-mcp", auth: [bearer_token], verified: confirmed, note: "GET → 405 «use Streamable HTTP POST»; запис лише за CI_MCP_WRITE_ENABLED=true" }
+  - { id: I18, component: C2, name: "Водяний: статус", kind: http, method: GET, path: /ci/vodyanyi/status, auth: [none], verified: confirmed, note: "readyForOneClick false: не задано секрет, профіль, виконавця" }
+  - { id: I19, component: C2, name: "Cigrafin: вебхук", kind: webhook, method: POST, path: /cigrafin/webhook, auth: [hmac_signature], verified: by_code, note: "на Worker /cigrafin/* дає 503: не задано CIGRAFIN_NODE_BASE_URL (підтверджено)" }
+  - { id: I20, component: C2, name: "Інвентар control plane", kind: contract, schema_id: "ci-control-plane-inventory-v1", auth: [none], verified: by_code, note: "docs/ci/CI_CONTROL_PLANE_INVENTORY.json; статуси VERIFIED, DRIFT, DEGRADED, UNVERIFIED, CONFLICT" }
+  - { id: I21, component: C3, name: "Ci Link (Worker)", kind: contract, method: "GET|POST", path: /ci, schema_id: "ci-link/v1", auth: [bearer_token], verified: by_code, note: "режими contact, sync, status; CI_LINK_TOKEN; знімок у CI_MEMORY_KV на 30 днів; наживо Worker GET /ci → 404" }
+  - { id: I22, component: C3, name: "Ci Link (Vercel)", kind: contract, method: "GET|POST", path: /ci, schema_id: "ci-link/supabase-v1", auth: [bearer_token], verified: confirmed, note: "GET 200: state VERIFIED_INTAKE, trustState CHANNEL_AUTHORIZED, scopes contact|sync|read_context, writableAuthority false" }
+  - { id: I23, component: C4, name: "Команда оператора", kind: queue_command, schema_id: "ci.operator.command/v1", auth: [unknown], verified: by_code, note: "версія 1.1.0; поля schema, version, requestId (UUID), target orange, action, risk, argv, legacyShell, context; дії operator.health|metrics|self_update|release, orchestrator.status|acceptance" }
+  - { id: I24, component: C4, name: "Телеметрія оператора", kind: schema, schema_id: "ci.operator.telemetry/v1", auth: [unknown], verified: by_code, note: "без payload і секретів" }
+  - { id: I25, component: C10, name: "Обмін Ci.FIELD", kind: schema, schema_id: "ci.field.exchange.v1", reconstructed: true, auth: [unknown], verified: unknown, note: "ВІДНОВЛЕНО: оригінал не знайдено. Поля: schema, request_id (UUID), executor, status, result, route, observed_at, blocker. Один тестовий обмін 09.12 пройшов" }
+  - { id: I26, component: C5, name: "Health Ci Moment", kind: health, method: GET, path: /api/health, auth: [none], verified: confirmed, note: "ok, service ci-moment-v2, persistenceReady, deploymentSha" }
+  - { id: I27, component: C5p, name: "Paddle: публічна конфігурація", kind: http, method: GET, path: /api/payment/paddle/config, auth: [none], verified: confirmed, note: "environment live, publicClientToken, providerConfigured" }
+  - { id: I28, component: C5p, name: "Paddle: створення транзакції", kind: http, method: POST, path: /api/payment/paddle/checkout, auth: [none], verified: confirmed, note: "публічний; керується CI_PUBLIC_CHECKOUT_ENABLED; створення транзакції $17 підтверджено 09.12, сьогодні не повторювалось" }
+  - { id: I29, component: C5p, name: "Paddle: вебхук", kind: webhook, method: POST, path: /api/payment/paddle/webhook, schema_id: "paddle.notification", auth: [paddle_signature], verified: confirmed, note: "GET повертає signatureVerification true, amountValidation; destination «Ci Moment production» веде на старий домен (G11)" }
+  - { id: I30, component: C5, name: "PayPal: вебхук-шлюз", kind: webhook, method: POST, path: /api/payment/paypal/webhook-gateway, schema_id: "paypal.webhook", auth: [paypal_signature], verified: by_code }
+  - { id: I31, component: C5, name: "Керування Ci Moment", kind: http, method: ANY, path: /api/control/, auth: [control_secret], verified: by_code, note: "ads, conveyor, distribution, process, run; секрети CI_MOMENT_CONTROL_SECRET, CI_DISTRIBUTION_CONTROL_SECRET" }
+  - { id: I32, component: C6, name: "OpenAPI cit", kind: openapi, method: GET, path: /openapi.json, schema_id: "openapi-3.1.0/Cimeika-API-0.1.0", auth: [none], verified: confirmed }
+  - { id: I33, component: C6, name: "Health cit", kind: health, method: GET, path: /health, auth: [none], verified: confirmed }
+  - { id: I34, component: C7, name: "Корінь HF Space", kind: http, method: GET, path: /, auth: [none], verified: confirmed }
+  - { id: I35, component: C11, name: "Paddle email-destination «Ci Pay alerts»", kind: webhook, schema_id: "paddle.notification", auth: [none], verified: confirmed, note: "події: transaction.payment_failed, adjustment.created, adjustment.updated, api_key.expiring, api_key.expired, api_key.revoked, client_token.revoked" }
+
+flows:
+  - id: FL1
+    name: "Покупка Ci Moment через Ci Pay"
+    goal: "Покупець платить за Ci Moment, платіж потрапляє в систему, збої помітні"
+    verified: by_code
+    steps:
+      - { n: 1, component: C5p, interface: I27, action: "Сторінка checkout запитує публічну конфігурацію: середовище live, публічний client token", verified: confirmed }
+      - { n: 2, component: C5p, interface: I28, dependency: D4, action: "Сервер створює транзакцію в Paddle (PADDLE_API_KEY) і повертає її ідентифікатор для _ptxn", verified: confirmed }
+      - { n: 3, component: C5p, dependency: D4, actor: "Покупець", action: "Paddle.js відкриває форму оплати; картка вводиться на стороні Paddle, не в Сі", verified: confirmed }
+      - { n: 4, component: C5p, interface: I29, dependency: D4, action: "Paddle надсилає вебхук; перевіряються підпис (PADDLE_WEBHOOK_SECRET) і сума", verified: by_code }
+      - { n: 5, component: C5, dependency: D3, action: "Подія й замовлення зберігаються в базі (persistenceReady)", verified: unknown }
+      - { n: 6, component: C11, interface: I35, dependency: D4, action: "У разі збою платежу чи проблем із ключем Paddle шле лист «Ci Pay alerts»; рутина ретранслює його Ігорю", verified: confirmed }
+      - { n: 7, component: C11, interface: I28, action: "Щоденно о 07:30 (Київ) probe створює тестову транзакцію до полів картки й перевіряє домени; мовчить за успіху", verified: confirmed }
+
+  - id: FL2
+    name: "Шлях команди оператора"
+    goal: "Команда з боку клієнта виконується на вузлі Orange з доказом"
+    verified: by_code
+    steps:
+      - { n: 1, component: C1, interface: I5, dependency: D3, actor: "Клієнт або бот", action: "Запит із Bearer-токеном Supabase; ci_authorize вимагає право device.control (запис) або device.read", verified: by_code }
+      - { n: 2, component: C1, interface: I6, action: "POST /v1/edge/dispatch: cmd, target, request_id (UUID4, якщо не задано)", verified: by_code }
+      - { n: 3, component: C1, action: "Direct-first: запит на CI_EDGE_URL із заголовком X-Ci-Request-Id, таймаут 2,0 с; кінцева точка edge невідома", verified: unknown }
+      - { n: 4, component: C1, dependency: D3, action: "Якщо edge недоступний і fallback_to_queue true — запис у чергу Supabase (status queued, queue_id)", verified: by_code }
+      - { n: 5, component: C4, interface: I23, dependency: D8, action: "Orange будує ci.operator.command/v1 (requestId UUID, дія з allowlist, risk) і виконує argv", verified: by_code }
+      - { n: 6, component: C4, interface: I24, action: "Результат і метрики пишуться як ci.operator.telemetry/v1 без payload і секретів", verified: by_code }
+      - { n: 7, component: C1, interface: I6, action: "Відповідь клієнту: status delivered|queued|failed, path, request_id, queue_id", verified: by_code }
+
+  - id: FL3
+    name: "Обмін через Ci Link"
+    goal: "Клієнт отримує підтверджений контакт з Ci+ без знання внутрішніх API"
+    verified: confirmed
+    steps:
+      - { n: 1, component: C3, interface: I22, actor: "ChatGPT Action або Ci-клієнт", action: "GET або POST /ci з режимом contact, sync або status і Bearer-токеном", verified: confirmed }
+      - { n: 2, component: C3, interface: I21, action: "Fail-closed перевірка токена (CI_LINK_TOKEN, на міграції CI_MCP_TOKEN); тіло ≤ 65 536 байт", verified: by_code }
+      - { n: 3, component: C3, dependency: D2, action: "Знімок поверхні ≤ 32 768 байт очищається від полів token/secret/password/authorization/cookie/key і зберігається в CI_MEMORY_KV на 30 днів", verified: by_code }
+      - { n: 4, component: C2, interface: I14, action: "У режимі contact намір маршрутизується в Ci+ control plane", verified: by_code }
+      - { n: 5, component: C2, interface: I13, action: "Звіряється стан ядра (core.status, runtime, queueDepth)", verified: confirmed }
+      - { n: 6, component: C3, interface: I22, action: "Відповідь: link{state, trustState, principal, scopes, writableAuthority:false}, core, evidence", verified: confirmed }
+
+  - id: FL4
+    name: "Цикл обміну Ci.FIELD"
+    goal: "Координатор отримує перевірений результат від виконавця й переносить його в Ci.FIELD"
+    verified: confirmed
+    steps:
+      - { n: 1, component: C10, interface: I25, actor: "Ci.FIELD", action: "Формується запит ci.field.exchange.v1 з request_id (UUID)", verified: unknown }
+      - { n: 2, component: C10, actor: "Grok Bot (координатор)", action: "Запит передається виконавцю з тим самим request_id", verified: confirmed }
+      - { n: 3, component: C10, interface: I25, dependency: D6, actor: "Cilink (виконавець)", action: "Читає джерело (наприклад, GET /repos і /commits/main у GitHub) і повертає JSON: executor, status, result, route, observed_at, blocker", verified: confirmed }
+      - { n: 4, component: C10, dependency: D6, actor: "Grok Bot (верифікатор)", action: "Незалежно перевіряє результат через авторизований GitHub; збіг гілки й коміту закриває критерій r_direct", verified: confirmed }
+      - { n: 5, component: C10, actor: "Ігор", action: "Ручний імпорт JSON у Ci.FIELD: автоімпорту немає", verified: confirmed }
+
+  - id: FL5
+    name: "Вебхук GitHub у шлюз"
+    goal: "Події репозиторіїв потрапляють у Ci GitAPI підписаними й зберігаються"
+    verified: by_code
+    steps:
+      - { n: 1, component: C1, interface: I11, dependency: D6, action: "GitHub надсилає подію з X-Hub-Signature-256", verified: by_code }
+      - { n: 2, component: C1, interface: I11, action: "Перевіряється HMAC SHA-256 за GITHUB_WEBHOOK_SECRET; при розбіжності 401", verified: by_code }
+      - { n: 3, component: C1, dependency: D3, action: "webhook_handler обробляє подію; аудит і стан пишуться в Supabase", verified: by_code }
+
+  - id: FL6
+    name: "Сигнал у Ci+ Contact Kernel"
+    goal: "Сигнал стає завданням, проходить дозволи, виконується й верифікується"
+    verified: by_code
+    steps:
+      - { n: 1, component: C2, interface: I14, action: "Приймається сигнал; нормалізація й ідемпотентність за ключем", verified: by_code }
+      - { n: 2, component: C2, action: "Класифікація → router → вибір центру виконання", verified: by_code }
+      - { n: 3, component: C2, action: "Permission gate L0–L5: без дозволу завдання BLOCKED і ніколи не COMPLETED", verified: by_code }
+      - { n: 4, component: C2, action: "Orchestrator веде життєвий цикл завдання; completion contract вимагає результатів верифікаторів", verified: by_code }
+      - { n: 5, component: C2, action: "Пам'ять: Worker тримає стан в ізоляті (немає довготривалого сховища)", verified: confirmed }
+      - { n: 6, component: C2b, action: "Те саме на Vercel-дзеркалі не стартує: падіння при створенні MemoryStore до першого запиту", verified: confirmed }
+
+dependencies:
+  - { id: D1, name: "Vercel (команда cimeika)", kind: hosting, purpose: "Хостинг C1, C2b, C3 (ci-link), C5, C6, C8, C9", used_by: [C1, C2b, C3, C5, C6, C8, C9], status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "CLI авторизований як ihorog; список проєктів і деплоїв читається" } }
+  - { id: D2, name: "Cloudflare Workers", kind: edge_runtime, purpose: "Рантайм C2 і маршруту /ci; KV-прив'язка CI_MEMORY_KV; observability увімкнено", used_by: [C2, C3], status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "ciplus.cimeika.com.ua/ci/status 200" } }
+  - { id: D3, name: "Supabase", kind: database_auth, purpose: "Автентифікація (auth.get_user, ci_authorize), аудит, пам'ять, fallback-черга, дані Ci Moment, леджер Ci Link (Vercel)", used_by: [C1, C3, C5, C8], status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "C1 /supabase/status operational; /health supabase ok" } }
+  - { id: D4, name: "Paddle", kind: payments, purpose: "Основний платіжний провайдер: транзакції, Paddle.js, вебхуки, листи-сповіщення", used_by: [C5p, C11], status: { state: ok, checked_at: "2026-12-10T15:22:00+02:00", evidence: "config/webhook Ci Moment відповідають, providerConfigured true; останній повний прогін оплати 09.12" } }
+  - { id: D5, name: "PayPal", kind: payments, purpose: "Додатковий платіжний провайдер", used_by: [C5], status: { state: ok, checked_at: "2026-12-10T02:27:00+02:00", evidence: "/api/payment/paypal/config 200, environment live" } }
+  - { id: D6, name: "GitHub", kind: source_control, purpose: "Репозиторії, GitHub App і вебхуки C1, Cigrafin у C2, джерело перевірки обміну Ci.FIELD", used_by: [C1, C2, C10], status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "C1 /github/status operational; gh api читає репозиторії" } }
+  - { id: D7, name: "Hugging Face", kind: ml_hosting, purpose: "Space cimeika-api, проксі /hf/proxy у C1", used_by: [C1, C7], status: { state: ok, checked_at: "2026-12-10T15:21:00+02:00", evidence: "C1 /hf/status operational" } }
+  - { id: D8, name: "Orange Pi (вузол оператора)", kind: hardware, purpose: "Виконання ci.operator.command/v1, локальний health, зберігання ключів", used_by: [C4], status: { state: unknown, checked_at: "2026-12-10T15:21:00+02:00", evidence: "недоступний ззовні; перевірка лише з вузла" } }
+  - { id: D9, name: "Telegram", kind: messaging, purpose: "Сповіщення: /telegram/send у C1; CI_TELEGRAM_* у C5", used_by: [C1, C5], status: { state: not_configured, checked_at: "2026-12-10T15:21:00+02:00", evidence: "C1 /telegram/status not_configured" } }
+  - { id: D10, name: "xAI (Grok API)", kind: ai_provider, purpose: "Чат /grok/chat і /ci-unified/chat у C1", used_by: [C1], status: { state: not_configured, checked_at: "2026-12-10T15:21:00+02:00", evidence: "C1 /grok/status not_configured; XAI_API_KEY немає серед змінних Vercel" } }
+  - { id: D11, name: "AWS DynamoDB", kind: storage, purpose: "Дані cit (за іменами змінних)", used_by: [C6], status: { state: unknown, checked_at: "2026-12-10T15:21:00+02:00", evidence: "доступність не перевірялась" } }
+  - { id: D12, name: "Keenetic MCP", kind: device_gateway, purpose: "Проксі /mcp/keenetic у C2", used_by: [C2], status: { state: not_configured, checked_at: "2026-12-10T15:21:00+02:00", evidence: "/ci/keenetic/status: configured false" } }
+
+gaps:
+  - { id: G1, title: "Contact Kernel на Vercel повертає 500", severity: high, components: [C2b], evidence: "ENOENT mkdir '/var/task/data' у src/ci/kernel.js:228: createKernel пише в <cwd>/data на файловій системі лише для читання; CiOrchestrator має гілку VERCEL → /tmp, а createKernel ні; kernel.js не змінювався між 8c8863e і ce0aed0", verified: confirmed, proposal: "Варіант A: передати createKernel шлях /tmp на Vercel. Варіант B: вимкнути Vercel-дзеркало, залишити Worker канонічним. Лише після дозволу Ігоря.", state: open }
+  - { id: G2, title: "Маршрути /memory/save|retrieve|delete можуть бути відкритими на запис", severity: high, components: [C1], evidence: "x-ci-key оголошено в кожному маршруті, але в коді не використовується; посередник пропускає шляхи поза /v1/", verified: by_code, proposal: "Спершу безпечна перевірка на тестовому середовищі, потім перевірка ключа в коді. Лише після дозволу.", state: open }
+  - { id: G3, title: "Єдиний адмін-ключ X-CI-KEY дорівнює ENCRYPTION_KEY, порівняння ==", severity: medium, components: [C1], evidence: "_check_admin_auth у кількох модулях; без ролей, обмежень і ротації", verified: by_code, proposal: "Окремий адмін-ключ, порівняння сталого часу, ротація.", state: open }
+  - { id: G4, title: "Реєстр сервісів у C1 застарів", severity: medium, components: [C1, C6], evidence: "/api/v1/services: health cimeika-unified, cimeika-app, cit-versel — 404; ci-moment.vercel.app — 308; cit.cimeika.com.ua — без з'єднання; опис ci-moment згадує Stripe замість Paddle/PayPal; dashboard stats: 0 деплоїв", verified: confirmed, proposal: "Оновити реєстр і звірити з Vercel-проєктами.", state: open }
+  - { id: G5, title: "Дві реалізації Contact Kernel розходяться", severity: medium, components: [C2, C2b], evidence: "Worker без /ci/registry/repos і /ci/digest (404); /cigrafin/* 503 (немає CIGRAFIN_NODE_BASE_URL); стан у пам'яті ізоляту, durableStorage false", verified: confirmed, proposal: "Підвищити Worker до main; підключити CI_MEMORY_KV або Durable Object для довготривалого стану.", state: open }
+  - { id: G6, title: "Частина інтеграцій C1 не налаштована", severity: medium, components: [C1], evidence: "Grok/xAI, Telegram, Vercel hub — not_configured; CI_EDGE_*, XAI_API_KEY, VERCEL_TOKEN відсутні серед змінних Vercel. Оновлення: HF Space тепер operational (о 02:25 було ok:false)", verified: confirmed, proposal: "Вирішити, які інтеграції потрібні; решту прибрати з опису API.", state: changed }
+  - { id: G7, title: "Два контракти Ci Link і розбіжність розгортань", severity: medium, components: [C3, C2], evidence: "ci-link/v1 (код і документація) проти ci-link/supabase-v1 (Vercel); GET /ci на Worker 404, на Vercel 200; ci-link-probe: останній production-деплой у стані Error", verified: confirmed, proposal: "Обрати один контракт канонічним і описати міграцію.", state: open }
+  - { id: G8, title: "Немає єдиного конверта помилок, версіонування й OpenAPI", severity: medium, components: [C1, C2, C5], evidence: "Помилки: {error}, {detail}, {ok:false,error}, текст FUNCTION_INVOCATION_FAILED; OpenAPI лише в C1 і C6; у C1 немає securitySchemes", verified: confirmed, proposal: "Конверт ci.api.error/v1, наскрізний X-Ci-Request-Id, каталог CI_API_CATALOG.json.", state: open }
+  - { id: G9, title: "Публічний OpenAPI і дашборд розкривають усю поверхню", severity: low, components: [C1], evidence: "/openapi.json показує адмін-маршрути; /dashboard/api/stats і /services відкриті; /dashboard/api/secrets/bundles не перевірявся", verified: confirmed, proposal: "Обмежити дашборд, перевірити невідомі маршрути.", state: open }
+  - { id: G10, title: "Терміни ключів без моніторингу", severity: medium, components: [C5p, C11], evidence: "09.12 сплили два live-ключі Paddle й зупинили оплату на кілька годин; новий ключ діє до 2027-03-09", verified: confirmed, proposal: "Нагадування наприкінці лютого 2027; розширити probe на всі health-маршрути.", state: open }
+  - { id: G11, title: "Вебхук Paddle «Ci Moment production» веде на старий домен", severity: low, components: [C5p], evidence: "destination → ci-moment.cimeika.com.ua (за попередньою перевіркою; сьогодні не перевірялося)", verified: unknown, proposal: "Перевірити й за потреби оновити адресу — окремим дозволеним кроком.", state: open }
+  - { id: G12, title: "Змінні середовища Ci Moment роздуті й з дублями", severity: low, components: [C5], evidence: "58 рядків для ≈45 унікальних імен (дублі за середовищами)", verified: confirmed, proposal: "Інвентаризація та чистка після схвалення.", state: open }
+
+unknowns:
+  - { id: U1, text: "Яка версія коду крутиться на Cloudflare Worker і коли її деплоїли", components: [C2], how_to_resolve: "wrangler versions list (читання) з доступом до Cloudflare" }
+  - { id: U2, text: "Чи живий вузол Orange і operator queue", components: [C4], how_to_resolve: "Запит operator.health з вузла або читання локального health" }
+  - { id: U3, text: "Куди веде CI_EDGE_URL і як edge пов'язаний із C4", components: [C1, C4], how_to_resolve: "Прочитати значення конфігурації власником; перевірити fallback-чергу в Supabase" }
+  - { id: U4, text: "Автентифікація cit і чи викликає його C1", components: [C6, C1], how_to_resolve: "Прочитати код Ihorog/cit і журнали" }
+  - { id: U5, text: "Оригінал схеми ci.field.exchange.v1", components: [C10], how_to_resolve: "Підтвердження Ігоря реконструкції як v1 або надання оригіналу" }
+  - { id: U6, text: "Де живе Ci.FIELD", components: [C10], how_to_resolve: "Ігор називає місце; після цього можна підготувати імпорт" }
+  - { id: U7, text: "Авторизація /dashboard/* і /api/v1/automation/* у C1", components: [C1], how_to_resolve: "Прочитати код роутерів і перевірити безпечними GET" }
+  - { id: U8, text: "Актуальний список маршрутів Ci Moment у деплої 61c553c", components: [C5], how_to_resolve: "Отримати код деплою з Ihorog/ci-moment-v2 на коміті 61c553c" }
+  - { id: U9, text: "Формат помилок і ідемпотентність у Ci Moment", components: [C5, C5p], how_to_resolve: "Прочитати код на коміті 61c553c" }
+  - { id: U10, text: "Чи працював Contact Kernel на Vercel хоч раз", components: [C2b], how_to_resolve: "Переглянути ранні production-деплої й логи" }
+  - { id: U11, text: "Схема таблиць і політики RLS у Supabase", components: [C1, C5], how_to_resolve: "Читання схеми через Supabase за дозволом" }
+  - { id: U12, text: "Репозиторій і код HF Space; причина тимчасового ok:false о 02:25", components: [C7], how_to_resolve: "Знайти Space у акаунті Hugging Face" }

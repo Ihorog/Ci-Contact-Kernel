@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ci.techmap.schema.v1",
+  "title": "Ci technology map v1",
+  "description": "Схема технологічної карти системи Сі (ci.techmap.v1). Лише імена змінних середовища, жодних секретів.",
+  "type": "object",
+  "required": ["meta", "classifier", "components", "interfaces", "flows", "dependencies", "gaps", "unknowns"],
+  "additionalProperties": false,
+  "$defs": {
+    "id_component": { "type": "string", "pattern": "^C[0-9]+[a-z]?$" },
+    "id_interface": { "type": "string", "pattern": "^I[0-9]+$" },
+    "id_dependency": { "type": "string", "pattern": "^D[0-9]+$" },
+    "id_flow": { "type": "string", "pattern": "^FL[0-9]+$" },
+    "id_gap": { "type": "string", "pattern": "^G[0-9]+$" },
+    "id_unknown": { "type": "string", "pattern": "^U[0-9]+$" },
+    "id_feature": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "cell": { "type": "string", "pattern": "^\\([1-3],[1-3]\\)$" },
+    "timestamp": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[+-][0-9]{2}:[0-9]{2}$" },
+    "env_name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "maxLength": 64 },
+    "text": { "type": "string", "minLength": 1 },
+    "verified": { "enum": ["confirmed", "by_code", "unknown"] },
+    "status": {
+      "type": "object",
+      "required": ["state", "checked_at", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "enum": ["ok", "degraded", "down", "not_configured", "unknown"] },
+        "checked_at": { "$ref": "#/$defs/timestamp" },
+        "evidence": { "$ref": "#/$defs/text" }
+      }
+    }
+  },
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["schema", "version", "date", "language", "status", "sources", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "ci.techmap.v1" },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "timezone": { "type": "string" },
+        "language": { "const": "uk" },
+        "status": { "enum": ["draft", "for_review", "approved"] },
+        "author": { "type": "string" },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "ref"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^S[0-9]+$" },
+              "kind": { "enum": ["live_endpoint", "vercel_cli", "github_repo", "local_artifact", "runtime_log", "spec_page"] },
+              "ref": { "$ref": "#/$defs/text" },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "notes": { "type": "array", "items": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "classifier": {
+      "type": "object",
+      "required": ["notation", "status", "note", "layers", "features"],
+      "additionalProperties": false,
+      "properties": {
+        "notation": { "const": "1·11·111·11·1" },
+        "status": { "const": "proposal" },
+        "note": { "$ref": "#/$defs/text" },
+        "layers": {
+          "type": "array",
+          "minItems": 5,
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "width", "cells"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "enum": ["L-2", "L-1", "L0", "L+1", "L+2"] },
+              "name": { "$ref": "#/$defs/text" },
+              "width": { "type": "integer", "minimum": 1, "maximum": 3 },
+              "cells": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/cell" } }
+            }
+          }
+        },
+        "features": {
+          "type": "array",
+          "minItems": 9,
+          "maxItems": 9,
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "cell", "layer"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "$ref": "#/$defs/id_feature" },
+              "name": { "$ref": "#/$defs/text" },
+              "cell": { "$ref": "#/$defs/cell" },
+              "layer": { "enum": ["L-2", "L-1", "L0", "L+1", "L+2"] },
+              "axis": { "type": "boolean" },
+              "meaning_in_ci_api": { "$ref": "#/$defs/text" }
+            }
+          }
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "role", "layer", "feature", "repo", "deploy_target", "domain", "runtime", "status", "owner_bot", "env_vars"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/id_component" },
+          "name": { "$ref": "#/$defs/text" },
+          "kind": { "enum": ["core", "service", "logical", "client", "support", "tooling"] },
+          "part_of": { "$ref": "#/$defs/id_component" },
+          "role": { "$ref": "#/$defs/text" },
+          "layer": { "enum": ["L-2", "L-1", "L0", "L+1", "L+2"] },
+          "feature": { "$ref": "#/$defs/id_feature" },
+          "secondary_features": { "type": "array", "items": { "$ref": "#/$defs/id_feature" } },
+          "repo": { "type": ["string", "null"] },
+          "repo_visibility": { "enum": ["public", "private", "unknown"] },
+          "deploy_target": { "$ref": "#/$defs/text" },
+          "domain": { "type": ["string", "null"] },
+          "runtime": { "$ref": "#/$defs/text" },
+          "status": { "$ref": "#/$defs/status" },
+          "owner_bot": {
+            "type": "object",
+            "required": ["name", "proposed"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "$ref": "#/$defs/text" },
+              "proposed": { "type": "boolean" },
+              "new_bot": { "type": "boolean" }
+            }
+          },
+          "env_vars": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/env_name" } },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "component", "name", "kind", "auth", "verified"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/id_interface" },
+          "component": { "$ref": "#/$defs/id_component" },
+          "name": { "$ref": "#/$defs/text" },
+          "kind": { "enum": ["http", "webhook", "mcp", "contract", "schema", "queue_command", "health", "openapi"] },
+          "method": { "type": "string", "pattern": "^(GET|POST|PUT|PATCH|DELETE|OPTIONS|ANY)(\\|(GET|POST|PUT|PATCH|DELETE|OPTIONS))*$" },
+          "path": { "type": "string", "pattern": "^/" },
+          "schema_id": { "type": "string" },
+          "reconstructed": { "type": "boolean" },
+          "auth": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "enum": ["none", "supabase_jwt", "x_ci_key", "bearer_token", "maintainer_token", "hmac_signature", "paddle_signature", "paypal_signature", "control_secret", "unknown"] }
+          },
+          "verified": { "$ref": "#/$defs/verified" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "flows": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "goal", "steps"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/id_flow" },
+          "name": { "$ref": "#/$defs/text" },
+          "goal": { "$ref": "#/$defs/text" },
+          "verified": { "$ref": "#/$defs/verified" },
+          "steps": {
+            "type": "array",
+            "minItems": 2,
+            "items": {
+              "type": "object",
+              "required": ["n", "component", "action"],
+              "additionalProperties": false,
+              "properties": {
+                "n": { "type": "integer", "minimum": 1 },
+                "component": { "$ref": "#/$defs/id_component" },
+                "interface": { "$ref": "#/$defs/id_interface" },
+                "dependency": { "$ref": "#/$defs/id_dependency" },
+                "actor": { "type": "string" },
+                "action": { "$ref": "#/$defs/text" },
+                "verified": { "$ref": "#/$defs/verified" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "dependencies": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "purpose", "used_by", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/id_dependency" },
+          "name": { "$ref": "#/$defs/text" },
+          "kind": { "enum": ["hosting", "edge_runtime", "database_auth", "payments", "source_control", "ml_hosting", "hardware", "messaging", "ai_provider", "storage", "device_gateway"] },
+          "purpose": { "$ref": "#/$defs/text" },
+          "used_by": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id_component" } },
+          "status": { "$ref": "#/$defs/status" }
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "severity", "components", "evidence", "verified", "proposal"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/id_gap" },
+          "title": { "$ref": "#/$defs/text" },
+          "severity": { "enum": ["high", "medium", "low"] },
+          "components": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id_component" } },
+          "evidence": { "$ref": "#/$defs/text" },
+          "verified": { "$ref": "#/$defs/verified" },
+          "proposal": { "$ref": "#/$defs/text" },
+          "state": { "enum": ["open", "changed", "closed"] }
+        }
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text", "components", "how_to_resolve"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "$ref": "#/$defs/id_unknown" },
+          "text": { "$ref": "#/$defs/text" },
+          "components": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id_component" } },
+          "how_to_resolve": { "$ref": "#/$defs/text" }
+        }
+      }
+    }
+  }
+}

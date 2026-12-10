@@ -113,6 +113,10 @@ jobs:
       - name: Hash hardened APK
         run: sha256sum android/ci-point/app/build/outputs/apk/release/app-release.apk
 
+      - name: Build isolated synthetic test APK
+        run: ./gradlew :app:assembleSynthetic --stacktrace
+        working-directory: android/ci-point
+
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -127,7 +131,9 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash .github/scripts/ci-point-emulator-smoke.sh
+          script: |
+            bash .github/scripts/ci-point-emulator-smoke.sh
+            bash .github/scripts/ci-point-synthetic-smoke.sh
 
       - name: Upload hardened APK candidate
         uses: actions/upload-artifact@v4

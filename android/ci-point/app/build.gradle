@@ -52,6 +52,7 @@ android {
                 quoteBuildConfig(ciOperatorHealthUrl)
         buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL',
                 quoteBuildConfig(ciCloudSignalUrl)
+        buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'false'
     }
 
     buildFeatures {
@@ -72,6 +73,14 @@ android {
     buildTypes {
         debug {
             debuggable true
+        }
+        synthetic {
+            initWith debug
+            applicationIdSuffix '.synthetic'
+            buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'true'
+            buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '"http://127.0.0.1:18791"'
+            buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '"http://127.0.0.1:1/disabled"'
+            matchingFallbacks = ['debug']
         }
         release {
             debuggable false

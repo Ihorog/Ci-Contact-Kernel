@@ -90,6 +90,9 @@ final class CiContextClient implements CiContextProvider {
             try {
                 operationId = operationRegistry.begin(path, body);
                 if (!operationId.isEmpty()) body.put("operation_id", operationId);
+                if (BuildConfig.CI_SYNTHETIC_TEST && "/ci/action".equals(path)) {
+                    android.util.Log.i("CiPointSynthetic", "dispatch " + operationId);
+                }
             } catch (Exception ignored) { }
 
             try {

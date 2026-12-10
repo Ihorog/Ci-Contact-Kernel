@@ -1051,6 +1051,10 @@ public final class CiOverlayService extends Service {
             }
         }
         contextHalo.show(payload, pointParams.x, pointParams.y, pointSize, metrics.widthPixels, metrics.heightPixels);
+        if (BuildConfig.CI_SYNTHETIC_TEST && contextHalo.isVisible()
+                && clickTarget != null && "synthetic-mp3-metadata".equals(clickTarget.id)) {
+            android.util.Log.i("CiPointSynthetic", "prepared");
+        }
         if (contextHalo.isVisible()) setState(OverlayState.CONTEXT);
         else setState(stableStateFromPrefs());
     }

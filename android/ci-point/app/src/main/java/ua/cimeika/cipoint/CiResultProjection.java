@@ -59,6 +59,20 @@ final class CiResultProjection {
         for (int i = 0; i < values.size(); i++) {
             addCard(values.get(i), i, values.size(), screenWidth, screenHeight);
         }
+        JSONObject evidence = result.optJSONObject("evidence");
+        if (BuildConfig.CI_SYNTHETIC_TEST && !cards.isEmpty()
+                && "ci-test.mp3 · 16 bytes".equals(values.get(0))
+                && evidence != null && evidence.optBoolean("verified", false)
+                && "synthetic-local-executor".equals(evidence.optString("source"))) {
+            String operationId = evidence.optString("operation_id", "");
+            TextView card = cards.get(0);
+            card.post(() -> {
+                android.graphics.Rect visible = new android.graphics.Rect();
+                if (card.isShown() && card.getGlobalVisibleRect(visible)) {
+                    android.util.Log.i("CiPointSynthetic", "visible " + operationId);
+                }
+            });
+        }
     }
 
     void reposition(int x, int y, int size, int screenWidth, int screenHeight) {

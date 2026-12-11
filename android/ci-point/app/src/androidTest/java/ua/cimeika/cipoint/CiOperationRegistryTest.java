@@ -23,7 +23,7 @@ public class CiOperationRegistryTest {
     private String databaseName;
 
     @Before public void setUp() {
-        context = InstrumentationRegistry.getInstrumentation().getContext();
+        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         databaseName = "ci_operation_registry_test_" + UUID.randomUUID() + ".db";
         registry = new CiOperationRegistry(context, databaseName);
     }

@@ -283,7 +283,10 @@ class GrokContact {
         persist(store, task, markMutation);
         return { task };
       }, this.mainJournal);
-    } catch {
+    } catch (error) {
+      if (error?.code === 'CI_GROK_LOCK_BUSY') {
+        return { status: 'blocked', reason: 'Journal locked; retry with the same task_id. If the lock persists, reconciliation is required; do not remove it.' };
+      }
       return { status: 'blocked', reason: 'Journal unavailable; reconciliation required.' };
     }
     if (reserved.existing) return reserved.existing;

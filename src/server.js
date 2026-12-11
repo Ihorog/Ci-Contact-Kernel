@@ -1,10 +1,12 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
-const { CiOrchestrator } = require('./ciOrchestrator');
+const fs = require('fs');
+const { CiOrchestrator, orchestratorMemoryFilePath } = require('./ciOrchestrator');
 const { proxyKeeneticMcp, statusKeeneticConfig } = require('./keeneticMcpGateway');
 const { createMemoryStore, createVodyanyiService } = require('./vodyanyi');
-const { createKernel } = require('./ci/kernel');
+const { createKernel, kernelMemoryFilePath } = require('./ci/kernel');
+const { GrokContact } = require('./grokContact');
 const { ControlPlaneRegistry } = require('./ci/registry');
 const { createNativeContactIntake } = require('./ci/nativeContactIntake');
 
@@ -27,8 +29,8 @@ const ciopen = {
 
 function createSimpleRateLimiter({ windowMs = 60_000, maxRequests = 120 } = {}) {
   const buckets = new Map();
-  return (req, res, next) => {
-    const key = `${req.ip}:${req.path}`;
+  return (req, res, next, bucketPath = req.path) => {
+    const key = `${req.ip}:${bucketPath}`;
     const now = Date.now();
     const entry = buckets.get(key) || { count: 0, resetAt: now + windowMs };
     if (now > entry.resetAt) {
@@ -121,18 +123,130 @@ function maintainerAuth(req, env) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function requireMaintainerAuth(env, rateLimiter) {
+function requireMaintainerAuth(env, rateLimiter, bucketPath) {
   return (req, res, next) => rateLimiter(req, res, () => maintainerAuth(req, env)
     ? next()
-    : res.status(401).json({ error: 'Maintainer authentication required.' }));
+    : res.status(401).json({ error: 'Maintainer authentication required.' }), bucketPath || req.route.path);
+}
+
+// Resolve existing ancestors too, so nonexistent paths under symlinked
+// directories cannot evade the pre-construction collision check.
+function journalLocation(file) {
+  if (typeof file !== 'string' || !file) throw new Error('Journal identity unavailable');
+  const absolute = path.isAbsolute(file) ? file : `${process.cwd()}${path.sep}${file}`;
+  let probe = absolute;
+  const missing = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(probe);
+      const resolved = path.join(real, ...missing.reverse());
+      let stat;
+      try { stat = fs.statSync(absolute); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      return { resolved, stat };
+    } catch (error) {
+      if (error.code !== 'ENOENT' || probe === path.dirname(probe)) throw error;
+      try {
+        if (fs.lstatSync(probe).isSymbolicLink()) throw new Error('Journal path unavailable');
+      } catch (statError) {
+        if (statError.code !== 'ENOENT') throw statError;
+      }
+      missing.push(path.basename(probe));
+      probe = path.dirname(probe);
+    }
+  }
+}
+
+function injectedJournalPath(store) {
+  if (!store || typeof store.filePath !== 'string' || !store.filePath || !store.identity) {
+    throw new Error('Journal identity unavailable');
+  }
+  const current = fs.statSync(store.filePath);
+  if (!current.isFile() || current.dev !== store.identity.dev || current.ino !== store.identity.ino) {
+    throw new Error('Journal identity unavailable');
+  }
+  return store.filePath;
+}
+
+function assertJournalIsolation(grokPaths, ciPaths) {
+  for (const grokPath of grokPaths) {
+    for (const protectedPath of [grokPath, `${grokPath}.integrity`, `${grokPath}.lock`]) {
+      const grok = journalLocation(protectedPath);
+      for (const ciPath of ciPaths) {
+        const ci = journalLocation(ciPath);
+        if (grok.resolved === ci.resolved ||
+            (grok.stat && ci.stat && grok.stat.dev === ci.stat.dev && grok.stat.ino === ci.stat.ino)) {
+          throw new Error('Grok and Ci journals must be separate');
+        }
+      }
+    }
+  }
+}
+
+function withinPath(file, root) {
+  const relative = path.relative(root, file);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
+function assertPrivateJournalLocations(grokPaths, staticRoot) {
+  const root = journalLocation(staticRoot).resolved;
+  for (const file of grokPaths) {
+    for (const protectedPath of [file, `${file}.integrity`, `${file}.lock`]) {
+      if (withinPath(journalLocation(protectedPath).resolved, root)) {
+        throw new Error('Grok journal must be outside static root');
+      }
+    }
+  }
+}
+
+function protectStaticJournals(grokPaths, staticRoot) {
+  return (req, res, next) => {
+    try {
+      const pathname = decodeURIComponent(req.path);
+      const candidatePath = path.resolve(staticRoot, `.${pathname}`);
+      if (candidatePath !== staticRoot && !candidatePath.startsWith(`${staticRoot}${path.sep}`)) return res.sendStatus(404);
+      const candidate = journalLocation(candidatePath);
+      const candidates = [candidate];
+      if (candidate.stat?.isDirectory()) candidates.push(journalLocation(path.join(candidatePath, 'index.html')));
+      for (const file of grokPaths) {
+        const journal = journalLocation(file);
+        const marker = journalLocation(`${file}.integrity`);
+        const lock = journalLocation(`${file}.lock`);
+        if (candidates.some(item =>
+          [journal, marker, lock].some(protectedFile =>
+            item.resolved === protectedFile.resolved ||
+            (item.stat && protectedFile.stat && item.stat.dev === protectedFile.stat.dev && item.stat.ino === protectedFile.stat.ino)) ||
+          withinPath(item.resolved, lock.resolved) ||
+          item.resolved.startsWith(`${marker.resolved}.`))) return res.sendStatus(404);
+      }
+      return next();
+    } catch {
+      return res.sendStatus(404);
+    }
+  };
 }
 
 function createApp(options = {}) {
-  const app = express();
+  const runtimeEnv = options.env || process.env;
+  const grok = options.grokContact || new GrokContact({ env: runtimeEnv, fetchImpl: options.grokFetchImpl });
+  if (!(grok instanceof GrokContact)) throw new TypeError('Invalid Grok contact');
+  const grokPaths = [...new Set([runtimeEnv.CI_GROK_JOURNAL_PATH, grok.env.CI_GROK_JOURNAL_PATH]
+    .filter(value => typeof value === 'string' && value.length))];
+  const staticRoot = path.resolve(process.cwd(), 'public');
+  if (grokPaths.length) {
+    const ciPaths = [
+      options.orchestrator ? injectedJournalPath(options.orchestrator.memoryStore) : orchestratorMemoryFilePath(options),
+      options.kernel ? injectedJournalPath(options.kernel.memoryStore) : kernelMemoryFilePath(options),
+    ];
+    assertJournalIsolation(grokPaths, ciPaths);
+    assertPrivateJournalLocations(grokPaths, staticRoot);
+  }
   const orchestrator = options.orchestrator || new CiOrchestrator(options);
   const kernel = options.kernel || createKernel(options);
+  const app = express();
   const ciRateLimiter = createSimpleRateLimiter(options.rateLimit || {});
-  const runtimeEnv = options.env || process.env;
+  // Resolve both actual current stores on every critical section.
+  grok.bindMainJournal(() => [orchestrator.memoryStore, kernel.memoryStore]);
   const controlPlaneRegistry = options.controlPlaneRegistry || new ControlPlaneRegistry();
   const admitNativeContact = createNativeContactIntake({orchestrator,registry:controlPlaneRegistry,env:runtimeEnv});
   const vodyanyi = options.vodyanyiService || createVodyanyiService({
@@ -147,7 +261,8 @@ function createApp(options = {}) {
       req.rawBody = Buffer.from(buf);
     },
   }));
-  app.use(express.static(path.resolve(process.cwd(), 'public')));
+  if (grokPaths.length) app.use(protectStaticJournals(grokPaths, staticRoot));
+  app.use(express.static(staticRoot));
   app.use('/ci', (req, res, next) => req.path.startsWith('/maintainer/')
     ? next()
     : ciRateLimiter(req, res, next));
@@ -219,6 +334,24 @@ function createApp(options = {}) {
 
   app.get('/ci/status', (req, res) => {
     res.json(orchestrator.status());
+  });
+
+  // Maintainer authentication establishes the trusted caller; confirmation is
+  // an explicit per-operation decision, not a client-supplied permission map.
+  app.get('/ci/maintainer/grok/status', requireMaintainerAuth(runtimeEnv, ciRateLimiter), (_req, res) => {
+    res.json(grok.status());
+  });
+  const grokResultPath = '/ci/maintainer/grok/result/:id';
+  app.get(grokResultPath, requireMaintainerAuth(runtimeEnv, ciRateLimiter, grokResultPath), (req, res) => {
+    res.json(grok.result(req.params.id));
+  });
+  app.post('/ci/maintainer/grok/send', requireMaintainerAuth(runtimeEnv, ciRateLimiter), async (req, res) => {
+    const result = await grok.send({
+      taskId: req.body?.task_id,
+      scope: req.body?.scope,
+      confirmed: req.body?.confirm_paid_request,
+    }, { authenticated: true, paidRequestAuthorized: true });
+    res.json(result);
   });
 
   app.get('/ci/vodyanyi/status', async (_req, res) => {
@@ -422,17 +555,30 @@ function createApp(options = {}) {
   return app;
 }
 
-const app = createApp({ startWorker: require.main === module });
-
 if (require.main === module) {
+  const app = createApp({ startWorker: true });
   const port = Number(process.env.PORT || 3000);
   app.listen(port, () => {
     console.log(`Ci Contact Kernel listening on port ${port}`);
   });
 }
 
+let defaultApp;
+function getDefaultApp() {
+  if (!defaultApp) defaultApp = createApp();
+  return defaultApp;
+}
+function app(...args) {
+  return getDefaultApp()(...args);
+}
 app.createApp = createApp;
 app.taskSummary = taskSummary;
 app.createSimpleRateLimiter = createSimpleRateLimiter;
-
-module.exports = app;
+module.exports = new Proxy(app, {
+  get(target, key, receiver) {
+    return Reflect.has(target, key) ? Reflect.get(target, key, receiver) : Reflect.get(getDefaultApp(), key);
+  },
+  set(target, key, value, receiver) {
+    return Reflect.has(target, key) ? Reflect.set(target, key, value, receiver) : Reflect.set(getDefaultApp(), key, value);
+  },
+});

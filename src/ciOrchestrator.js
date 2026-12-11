@@ -45,16 +45,20 @@ function nextId() {
   return crypto.randomUUID();
 }
 
+function orchestratorMemoryFilePath(options = {}) {
+  const runtimeMemoryPath = process.env.VERCEL
+    ? path.resolve('/tmp/ci-contact-kernel/ci-memory.jsonl')
+    : path.resolve(process.cwd(), 'data/ci-memory.jsonl');
+  return options.memoryFilePath || runtimeMemoryPath;
+}
+
 class CiOrchestrator {
   constructor(options = {}) {
     this.tasks = new Map();
     // Keep operation identities until a durable eviction/index policy exists.
     this.queue = [];
     this.activeTaskId = null;
-    const runtimeMemoryPath = process.env.VERCEL
-      ? path.resolve('/tmp/ci-contact-kernel/ci-memory.jsonl')
-      : path.resolve(process.cwd(), 'data/ci-memory.jsonl');
-    this.memoryStore = new MemoryStore(options.memoryFilePath || runtimeMemoryPath);
+    this.memoryStore = new MemoryStore(orchestratorMemoryFilePath(options));
     this.checkpointStore = new CheckpointStore();
     this.idempotency = new Map();
     this.permissions = {
@@ -669,4 +673,4 @@ class CiOrchestrator {
   }
 }
 
-module.exports = { CiOrchestrator };
+module.exports = { CiOrchestrator, orchestratorMemoryFilePath };

@@ -55,7 +55,12 @@ function syncDirectory(dir) {
 }
 
 function journalState(file) {
-  const stat = fs.lstatSync(file);
+  let stat;
+  try { stat = fs.lstatSync(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw preconditionError('journal not provisioned');
+    throw error;
+  }
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_BYTES) throw new Error('invalid journal file');
   const raw = fs.readFileSync(file);
   if (raw.length !== stat.size) throw new Error('journal changed');

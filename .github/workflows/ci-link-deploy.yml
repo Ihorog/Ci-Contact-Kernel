@@ -28,9 +28,9 @@ jobs:
       CI_LINK_TOKEN: ${{ secrets.CI_LINK_TOKEN }}
       CI_MCP_TOKEN: ${{ secrets.CI_MCP_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

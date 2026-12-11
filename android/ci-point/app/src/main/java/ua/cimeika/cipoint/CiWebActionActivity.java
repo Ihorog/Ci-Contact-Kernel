@@ -20,8 +20,7 @@ import org.json.JSONObject;
 
 public final class CiWebActionActivity extends Activity {
     static final String ID = "local_operation_id";
-    private static final String ORIGIN = BuildConfig.CI_SYNTHETIC_TEST
-            ? "http://127.0.0.1:18791" : "https://cimeika.com.ua";
+    private static final String ORIGIN = BuildConfig.CI_WEB_ORIGIN;
     private static final String PAGE = ORIGIN + "/ci-point/action/";
     private String id;
     private CiOperationRegistry registry;

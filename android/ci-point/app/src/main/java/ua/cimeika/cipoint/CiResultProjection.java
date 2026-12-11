@@ -60,7 +60,8 @@ final class CiResultProjection {
             addCard(values.get(i), i, values.size(), screenWidth, screenHeight);
         }
         JSONObject evidence = result.optJSONObject("evidence");
-        if (BuildConfig.CI_SYNTHETIC_TEST && result.has("web_return") && !cards.isEmpty()) {
+        if ((BuildConfig.CI_SYNTHETIC_TEST || "field".equals(BuildConfig.BUILD_TYPE))
+                && result.has("web_return") && !cards.isEmpty()) {
             TextView first = cards.get(0);
             first.post(() -> {
                 if (first.isShown() && first.getGlobalVisibleRect(new android.graphics.Rect())) {

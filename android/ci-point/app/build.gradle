@@ -53,6 +53,7 @@ android {
         buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL',
                 quoteBuildConfig(ciCloudSignalUrl)
         buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'false'
+        buildConfigField 'String', 'CI_WEB_ORIGIN', '"https://cimeika.com.ua"'
     }
 
     buildFeatures {
@@ -77,9 +78,22 @@ android {
         synthetic {
             initWith debug
             applicationIdSuffix '.synthetic'
+            buildConfigField 'String', 'CI_WEB_ORIGIN', '"http://127.0.0.1:18791"'
             buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'true'
             buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '"http://127.0.0.1:18791"'
             buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '"http://127.0.0.1:1/disabled"'
+            matchingFallbacks = ['debug']
+        }
+        field {
+            initWith debug
+            applicationIdSuffix '.field'
+            debuggable false
+            manifestPlaceholders = [ciAppLabel: 'Ci · Перевірка']
+            buildConfigField 'String', 'CI_WEB_ORIGIN',
+                    '"https://ci-contact-kernel-git-ci-p2-ci-point-operation-binding-cimeika.vercel.app"'
+            buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '""'
+            buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL', '""'
+            buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '""'
             matchingFallbacks = ['debug']
         }
         release {

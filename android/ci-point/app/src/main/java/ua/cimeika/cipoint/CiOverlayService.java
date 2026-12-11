@@ -487,6 +487,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("phase", "update_ready");
         event.putExtra("version", update.optString("version", ""));
         event.putExtra("sha256", update.optString("sha256", ""));
+        event.setPackage(getPackageName());
         sendBroadcast(event);
 
         if (ciLogo != null) {
@@ -516,6 +517,7 @@ public final class CiOverlayService extends Service {
                 "evidence",
                 evidence == null ? "{}" : evidence.toString()
         );
+        event.setPackage(getPackageName());
         sendBroadcast(event);
 
         if ("update_installed".equals(state)) {
@@ -1391,6 +1393,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("phase", "resolved");
         event.putExtra("action", action);
         event.putExtra("result", result.toString());
+        event.setPackage(getPackageName());
         sendBroadcast(event);
 
         showResultProjection(result);
@@ -1468,6 +1471,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("status", status);
         event.putExtra("detail", detail);
         event.putExtra("result", result != null ? result.toString() : "{}");
+        event.setPackage(getPackageName());
         sendBroadcast(event);
     }
 
@@ -1537,6 +1541,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("source", "ci-overlay-v3");
         event.putExtra("action", "error");
         event.putExtra("error", error);
+        event.setPackage(getPackageName());
         sendBroadcast(event);
         pulseError();
     }

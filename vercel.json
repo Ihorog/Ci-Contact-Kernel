@@ -13,9 +13,22 @@
     {
       "src": "src/ciMcpServer.js",
       "use": "@vercel/node"
+    },
+    {
+      "src": "public/ci-point/action/index.html",
+      "use": "@vercel/static"
     }
   ],
   "routes": [
+    {
+      "src": "/ci-point/action(?:/index\\.html|/)?$",
+      "dest": "/public/ci-point/action/index.html",
+      "headers": {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer"
+      }
+    },
     {
       "src": "/mcp/ci/?$",
       "dest": "src/ciMcpServer.js"

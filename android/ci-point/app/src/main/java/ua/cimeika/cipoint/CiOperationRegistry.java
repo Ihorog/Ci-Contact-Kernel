@@ -22,7 +22,11 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
     private static final int MAX_LOCAL_JSON = 16_384;
 
     CiOperationRegistry(Context context) {
-        super(context.getApplicationContext(), DB_NAME, null, DB_VERSION);
+        this(context, DB_NAME);
+    }
+
+    CiOperationRegistry(Context context, String databaseName) {
+        super(context.getApplicationContext(), databaseName, null, DB_VERSION);
     }
 
     @Override
@@ -208,7 +212,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         getWritableDatabase().update(
                 TABLE,
                 values,
-                "operation_id=?",
+                "operation_id=? AND cloud_sync<>'conflict'",
                 new String[]{operationId}
         );
     }
@@ -225,11 +229,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             binding.put("local_operation_id", operationId);
         } catch (Exception ignored) { }
 
-        JSONObject existing = runtimeBinding(operationId);
-        String existingId = existing.optString("operation_id", "");
         String incomingId = binding.optString("operation_id", "");
-        // A retry must never silently replace the causal Runtime operation.
-        if (!existingId.isEmpty() && !existingId.equals(incomingId)) return existing;
 
         try { binding.put("payload", runtimeResponse == null ? new JSONObject() : runtimeResponse); }
         catch (Exception ignored) { }
@@ -251,13 +251,29 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 "runtime_payload_json",
                 boundedJson(runtimeResponse == null ? new JSONObject() : runtimeResponse)
         );
-        getWritableDatabase().update(
+        SQLiteDatabase db = getWritableDatabase();
+        int changed = db.update(
                 TABLE,
                 values,
-                "operation_id=?",
-                new String[]{operationId}
+                "operation_id=? AND cloud_sync<>'conflict' AND (runtime_operation_id='' OR runtime_operation_id=?)",
+                new String[]{operationId, incomingId}
         );
+        if (changed == 0) {
+            ContentValues conflict = new ContentValues();
+            conflict.put("cloud_sync", "conflict");
+            db.update(TABLE, conflict,
+                    "operation_id=? AND runtime_operation_id<>'' AND runtime_operation_id<>?",
+                    new String[]{operationId, incomingId});
+            return new JSONObject();
+        }
         return binding;
+    }
+
+    boolean hasRuntimeConflict(String operationId) {
+        try (Cursor cursor = getReadableDatabase().query(TABLE, new String[]{"cloud_sync"},
+                "operation_id=?", new String[]{operationId}, null, null, null, "1")) {
+            return cursor.moveToFirst() && "conflict".equals(cursor.getString(0));
+        }
     }
 
     JSONObject runtimeBinding(String operationId) {
@@ -342,7 +358,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                         "operation_id", "created_at_ms", "kind",
                         "context_json", "status", "execution_plane",
                         "evidence_json", "runtime_operation_id", "runtime_state",
-                        "runtime_verified", "runtime_payload_json"
+                        "runtime_verified"
                 },
                 selection,
                 args,
@@ -365,7 +381,6 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                     row.put("runtime_operation_id", cursor.getString(7));
                     row.put("runtime_state", cursor.getString(8));
                     row.put("runtime_verified", cursor.getInt(9) == 1);
-                    row.put("runtime_payload", parseObject(cursor.getString(10)));
                     out.put(row);
                 } catch (Exception ignored) { }
             }
@@ -471,7 +486,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
     private void prune() {
         getWritableDatabase().execSQL(
                 "DELETE FROM " + TABLE +
-                        " WHERE web_state NOT IN ('pending','ready') AND operation_id IN (" +
+                        " WHERE web_state NOT IN ('pending','ready')" +
+                        " AND cloud_sync='synced' AND status='failed'" +
+                        " AND runtime_state IN ('FAILED','VERIFICATION_FAILED','BLOCKED')" +
+                        " AND operation_id IN (" +
                         "SELECT operation_id FROM " + TABLE +
                         " ORDER BY created_at_ms DESC LIMIT -1 OFFSET 512)"
         );

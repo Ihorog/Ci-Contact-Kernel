@@ -5,18 +5,28 @@ on:
     paths:
       - 'android/ci-point/**'
       - 'tools/local-ai/**'
+      - 'public/ci-point/action/**'
       - 'Cipole (2).png'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-executor.py'
+      - '.github/scripts/ci-point-field-smoke.sh'
+      - '.github/scripts/ci-point-web-select.py'
   push:
     branches: [main]
     paths:
       - 'android/ci-point/**'
       - 'tools/local-ai/**'
+      - 'public/ci-point/action/**'
       - 'operator-node/ci_operator.py'
       - 'public/ci-registry/**'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-executor.py'
+      - '.github/scripts/ci-point-field-smoke.sh'
+      - '.github/scripts/ci-point-web-select.py'
   workflow_dispatch:
 
 permissions:
@@ -147,6 +157,7 @@ jobs:
             bash .github/scripts/ci-point-emulator-smoke.sh
             bash .github/scripts/ci-point-synthetic-smoke.sh
             if [ -f android/ci-point/app/build/outputs/apk/field/app-field.apk ]; then bash .github/scripts/ci-point-field-smoke.sh; fi
+            (cd android/ci-point && ./gradlew :app:connectedDebugAndroidTest)
 
       - name: Upload tested phone candidate
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 116

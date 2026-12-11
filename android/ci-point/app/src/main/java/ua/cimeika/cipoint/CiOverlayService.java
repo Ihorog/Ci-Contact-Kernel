@@ -145,16 +145,17 @@ public final class CiOverlayService extends Service {
                     || !"actual".equals(item.optJSONObject("context").optString("state"))) continue;
             actualCards.put(item);
         }
-        if (actualCards.length() == 1) {
+        if (actualCards.length() > 0) {
             org.json.JSONObject one = new org.json.JSONObject();
             try { one.put("cards", actualCards); }
             catch (org.json.JSONException ignored) { return; }
             showContextHalo(one);
             return;
         }
-        clickMessage(actualCards.length() > 1 ? "Оберіть одну з актуальних дій" : "Немає актуальної дії");
+        clickMessage("Немає актуальної дії");
     }
     private long interactionGeneration;
+    private long runtimePresentationGeneration;
 
     private enum OverlayState { PASSIVE, CONTEXT, MOVE, DOCKED, PULSE, HIDDEN }
     private enum CiPhase { PASSIVE, CONTEXT, CONFIRM, RESULT }
@@ -991,6 +992,8 @@ public final class CiOverlayService extends Service {
 
     private void requestContext(String gesture, String direction, org.json.JSONObject state) {
         if (contextProvider == null || pointParams == null) return;
+        if (!"after_action".equals(gesture)) runtimePresentationGeneration++;
+        final long runtimeGeneration = runtimePresentationGeneration;
         final long generation = ++contextGeneration;
         setState(OverlayState.CONTEXT);
         ciPhase = CiPhase.CONTEXT;
@@ -1016,6 +1019,8 @@ public final class CiOverlayService extends Service {
                 } else handleVoiceError(error);
             }
             @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if ("after_action".equals(gesture)) return;
+                if (runtimeGeneration != runtimePresentationGeneration) return;
                 handleRuntimeBinding(binding);
             }
         });
@@ -1034,7 +1039,12 @@ public final class CiOverlayService extends Service {
             );
             if (lastDisplayableResult != null) state.put("last_result", lastDisplayableResult);
             if (lastRuntimeBinding != null) {
-                state.put("runtime_operation", lastRuntimeBinding);
+                org.json.JSONObject runtime = new org.json.JSONObject();
+                runtime.put("local_operation_id", lastRuntimeBinding.optString("local_operation_id", ""));
+                runtime.put("operation_id", lastRuntimeBinding.optString("operation_id", ""));
+                runtime.put("state", lastRuntimeBinding.optString("state", ""));
+                runtime.put("verified", lastRuntimeBinding.optBoolean("verified", false));
+                state.put("runtime_operation", runtime);
             }
         } catch (Exception ignored) { }
         return state;
@@ -1047,6 +1057,12 @@ public final class CiOverlayService extends Service {
         clickTarget = null;
         org.json.JSONArray items = payload.optJSONArray("cards");
         if (!payload.optBoolean("fallback") && items != null) {
+            int actualCount = 0;
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject item = items.optJSONObject(i);
+                org.json.JSONObject context = item == null ? null : item.optJSONObject("context");
+                if (context != null && "actual".equals(context.optString("state"))) actualCount++;
+            }
             for (int i = 0; i < Math.min(3, items.length()); i++) {
                 org.json.JSONObject raw = items.optJSONObject(i);
                 if (raw == null) continue;
@@ -1063,6 +1079,7 @@ public final class CiOverlayService extends Service {
                 if (clickTarget != null) { clickTarget = null; break; }
                 clickTarget = CiContextCard.from(raw);
             }
+            if (actualCount != 1) clickTarget = null;
         }
         contextHalo.show(payload, pointParams.x, pointParams.y, pointSize, metrics.widthPixels, metrics.heightPixels);
         if (BuildConfig.CI_SYNTHETIC_TEST && contextHalo.isVisible()
@@ -1075,6 +1092,7 @@ public final class CiOverlayService extends Service {
 
     private void handleContextCardTap(CiContextCard card) {
         if (contextProvider == null || card == null || clickInFlight == contextGeneration) return;
+        final long runtimeGeneration = ++runtimePresentationGeneration;
         vibrate();
         final long generation = ++contextGeneration;
         clearContextHalo();
@@ -1094,6 +1112,7 @@ public final class CiOverlayService extends Service {
                 handleVoiceError(error);
             }
             @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (runtimeGeneration != runtimePresentationGeneration) return;
                 handleRuntimeBinding(binding);
             }
         });
@@ -1187,6 +1206,8 @@ public final class CiOverlayService extends Service {
 
     private void handleRuntimeBinding(org.json.JSONObject binding) {
         if (binding == null || binding.length() == 0) return;
+        if (overlayState == OverlayState.HIDDEN || overlayState == OverlayState.DOCKED
+                || overlayState == OverlayState.MOVE) return;
         lastRuntimeBinding = binding;
         // An acknowledgement for this operation can arrive after its web selection.
         // Keep the selection visible while still allowing later approval or error states.
@@ -1262,6 +1283,7 @@ public final class CiOverlayService extends Service {
 
     private void invalidateContextRequests() {
         contextGeneration++;
+        runtimePresentationGeneration++;
     }
 
     private void dismissContextHalo(String direction) {
@@ -1292,9 +1314,7 @@ public final class CiOverlayService extends Service {
         clearResultProjection();
         clearWatchHalo();
         lastDisplayableResult = null;
-        if (pendingUpdate == null) {
-            lastRuntimeBinding = null;
-        }
+        lastRuntimeBinding = null;
         ciPhase = CiPhase.PASSIVE;
         setState(OverlayState.PASSIVE);
         emitSemanticGesture("zero_state", "double_tap");

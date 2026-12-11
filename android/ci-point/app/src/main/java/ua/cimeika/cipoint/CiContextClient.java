@@ -214,6 +214,7 @@ final class CiContextClient implements CiContextProvider {
     private JSONObject syncCloudOne(String operationId) {
         boolean ok = false;
         try {
+            if (operationRegistry.hasRuntimeConflict(operationId)) return null;
             String endpoint = BuildConfig.CI_CLOUD_SIGNAL_URL;
             if (endpoint == null || endpoint.trim().isEmpty()) return null;
             JSONObject envelope = operationRegistry.cloudEnvelope(

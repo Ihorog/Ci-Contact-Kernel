@@ -126,7 +126,7 @@ function maintainerAuth(req, env) {
 function requireMaintainerAuth(env, rateLimiter, bucketPath) {
   return (req, res, next) => rateLimiter(req, res, () => maintainerAuth(req, env)
     ? next()
-    : res.status(401).json({ error: 'Maintainer authentication required.' }), bucketPath);
+    : res.status(401).json({ error: 'Maintainer authentication required.' }), bucketPath || req.route.path);
 }
 
 // Resolve existing ancestors too, so nonexistent paths under symlinked

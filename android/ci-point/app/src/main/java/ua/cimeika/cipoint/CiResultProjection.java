@@ -56,6 +56,8 @@ final class CiResultProjection {
             if (message.isEmpty()) message = result.optString("answer", "");
             if (!message.trim().isEmpty()) values.add(message.trim());
         }
+        String prefix = result.optString("display_prefix", "").trim();
+        if (!prefix.isEmpty() && !values.isEmpty()) values.set(0, prefix + "\n" + values.get(0));
         for (int i = 0; i < values.size(); i++) {
             addCard(values.get(i), i, values.size(), screenWidth, screenHeight);
         }

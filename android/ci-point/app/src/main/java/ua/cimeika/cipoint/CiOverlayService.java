@@ -123,7 +123,7 @@ public final class CiOverlayService extends Service {
         org.json.JSONArray cards = payload == null ? null : payload.optJSONArray("cards");
         if (payload != null && payload.optBoolean("fallback")) {
             if (lastDisplayableResult != null) {
-                showResultProjection(lastDisplayableResult);
+                showResultProjection(labelOfflineResult(lastDisplayableResult, true));
                 return;
             }
             if (cards != null) for (int i = 0; i < cards.length(); i++) {
@@ -1168,6 +1168,11 @@ public final class CiOverlayService extends Service {
         org.json.JSONObject result = payload.optJSONObject("result");
         if (result != null) {
             if (isDisplayableResult(result)) lastDisplayableResult = result;
+            if (payload.optBoolean("fallback") || payload.optBoolean("offline")) {
+                ciPhase = CiPhase.CONTEXT;
+                showResultProjection(labelOfflineResult(result, false));
+                return;
+            }
             String id = payload.optString("local_operation_id");
             if (CiWebAction.needed(result) && webRegistry.prepareWeb(id, result)) {
                 clearContextHalo();
@@ -1495,6 +1500,21 @@ public final class CiOverlayService extends Service {
             }
             return copy;
         } catch (org.json.JSONException ignored) { return null; }
+    }
+
+    static org.json.JSONObject labelOfflineResult(org.json.JSONObject result, boolean cached) {
+        try {
+            org.json.JSONObject copy = result == null ? new org.json.JSONObject()
+                    : new org.json.JSONObject(result.toString());
+            org.json.JSONObject evidence = copy.optJSONObject("evidence");
+            String status = evidence == null || !evidence.has("verified") ? "стан перевірки невідомий"
+                    : evidence.optBoolean("verified", false) ? "раніше підтверджено" : "не підтверджено";
+            copy.put("display_prefix", "Офлайн · " + (cached ? "попередній результат · " : "") + status);
+            if (copy.optJSONObject("projection") == null && copy.optString("answer", "").trim().isEmpty()) {
+                copy.put("answer", "Потрібен зв’язок із Ci");
+            }
+            return copy;
+        } catch (org.json.JSONException ignored) { return new org.json.JSONObject(); }
     }
 
     private void clearResultProjection() {

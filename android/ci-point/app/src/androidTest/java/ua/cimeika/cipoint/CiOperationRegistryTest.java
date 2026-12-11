@@ -83,4 +83,14 @@ public class CiOperationRegistryTest {
         assertEquals("Завершено", projection.optString("answer"));
         assertFalse(original.has("answer"));
     }
+
+    @Test public void offlineReplayKeepsEvidenceAndLabelsItsAgeAndStatus() throws Exception {
+        JSONObject original = new JSONObject().put("answer", "Збережено")
+                .put("evidence", new JSONObject().put("verified", false));
+        JSONObject display = CiOverlayService.labelOfflineResult(original, true);
+        assertTrue(display.optString("display_prefix").contains("попередній результат"));
+        assertTrue(display.optString("display_prefix").contains("не підтверджено"));
+        assertFalse(original.has("display_prefix"));
+        assertFalse(display.getJSONObject("evidence").getBoolean("verified"));
+    }
 }

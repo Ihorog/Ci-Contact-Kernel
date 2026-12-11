@@ -41,15 +41,13 @@ adb shell input swipe "$X" "$Y" "$X" "$Y" 800
 sleep 2
 test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
 [[ "$(adb logcat -d -s CiPointSynthetic:I)" != *"dispatch "* ]]
+[[ "$(adb logcat -d -s CiPointSynthetic:I)" == *"clock-visible false"* ]]
+adb shell input swipe "$X" "$Y" "$X" "$Y" 800
+sleep 1
+[[ "$(adb logcat -d -s CiPointSynthetic:I)" == *"clock-visible true"* ]]
+test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
 
-# Restore the prepared card after move mode, then use one short tap.
-adb shell input swipe "$X" "$Y" "$X" "$((Y + HEIGHT / 8))" 200
-for _ in $(seq 1 30); do
-  LOG="$(adb logcat -d -s CiPointSynthetic:I)"
-  [[ "$(grep -c prepared <<< "$LOG")" -ge 2 ]] && break
-  sleep 1
-done
-[[ "$(grep -c prepared <<< "$LOG")" -ge 2 ]]
+# The prepared card remains available after toggling the clock.
 adb shell input tap "$X" "$Y"
 for _ in $(seq 1 30); do
   LOG="$(adb logcat -d -s CiPointSynthetic:I)"

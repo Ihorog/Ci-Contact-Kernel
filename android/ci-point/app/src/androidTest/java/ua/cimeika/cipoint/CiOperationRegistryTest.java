@@ -76,4 +76,11 @@ public class CiOperationRegistryTest {
         assertEquals("task-safe", row.optString("runtime_operation_id"));
         assertFalse(row.toString().contains("must-not-appear-in-history"));
     }
+
+    @Test public void runtimeMessageCanBeRenderedWithoutAlteringEvidence() throws Exception {
+        JSONObject original = new JSONObject().put("outcome", "ok").put("message", "Завершено");
+        JSONObject projection = CiOverlayService.normalizeRuntimeResult(original);
+        assertEquals("Завершено", projection.optString("answer"));
+        assertFalse(original.has("answer"));
+    }
 }

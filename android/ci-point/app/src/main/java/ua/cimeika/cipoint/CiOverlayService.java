@@ -171,6 +171,7 @@ public final class CiOverlayService extends Service {
     private int startY;
     private boolean dragging;
     private boolean longPressTriggered;
+    private boolean clockVisible = true;
     private long lastTapUpTime;
     private Runnable pendingSingleTap;
     private Runnable pendingLongPress;
@@ -369,7 +370,7 @@ public final class CiOverlayService extends Service {
                 lastGestureAngle = Math.atan2(event.getRawY() - gestureCenterY, event.getRawX() - gestureCenterX);
                 accumulatedGestureAngle = 0d;
                 gestureAngleSamples = 0;
-                pendingLongPress = this::enterMoveMode;
+                pendingLongPress = this::toggleClock;
                 handler.postDelayed(pendingLongPress, LONG_PRESS_MS);
                 return true;
 
@@ -388,6 +389,10 @@ public final class CiOverlayService extends Service {
 
             case MotionEvent.ACTION_UP:
                 cancelLongPress();
+                if (longPressTriggered) {
+                    longPressTriggered = false;
+                    return true;
+                }
                 float dx = event.getRawX() - downRawX;
                 float dy = event.getRawY() - downRawY;
                 long duration = System.currentTimeMillis() - downTime;
@@ -520,23 +525,17 @@ public final class CiOverlayService extends Service {
         }
     }
 
-    private void enterMoveMode() {
-        if (activePoint == null || ciLogo == null) return;
-        if (overlayState == OverlayState.DOCKED || overlayState == OverlayState.HIDDEN) {
-            DisplayMetrics metrics = new DisplayMetrics();
-            windowManager.getDefaultDisplay().getRealMetrics(metrics);
-            int x = "left".equals(dockSide) ? edgeInset : metrics.widthPixels - pointSize - edgeInset;
-            moveCi(x, pointParams.y);
-            if (prefs != null) prefs.edit().putBoolean(PREF_HIDDEN, false).apply();
-            startX = pointParams.x;
-            startY = pointParams.y;
-        }
+    private void toggleClock() {
         longPressTriggered = true;
-        setState(OverlayState.MOVE);
-        vibrate();
-        ciLogo.animate().cancel();
-        ciLogo.animate().alpha(1f).scaleX(1.08f).scaleY(1.08f)
-                .rotationX(-4f).translationZ(dp(18)).setDuration(150).start();
+        cancelPendingTapActivation();
+        clockVisible = !clockVisible;
+        if (watchHalo != null) {
+            watchHalo.setClockVisible(clockVisible);
+            if (!watchHalo.isVisible() && overlayState != OverlayState.HIDDEN) showWatchHalo();
+        }
+        if (BuildConfig.CI_SYNTHETIC_TEST) {
+            android.util.Log.i("CiPointSynthetic", "clock-visible " + clockVisible);
+        }
     }
 
     private void moveCi(int requestedX, int requestedY) {
@@ -1252,7 +1251,6 @@ public final class CiOverlayService extends Service {
                 setState(OverlayState.CONTEXT);
                 return;
             }
-            ciPhase = CiPhase.RESULT;
             org.json.JSONObject payload = binding.optJSONObject("payload");
             org.json.JSONObject task = payload != null
                     ? payload.optJSONObject("task")
@@ -1260,11 +1258,16 @@ public final class CiOverlayService extends Service {
             org.json.JSONObject result = task != null
                     ? task.optJSONObject("result")
                     : null;
+            result = normalizeRuntimeResult(result);
             if (result != null && isDisplayableResult(result)) {
+                ciPhase = CiPhase.RESULT;
                 lastDisplayableResult = result;
                 showResultProjection(result);
+                pulseResult();
+            } else {
+                ciPhase = CiPhase.CONTEXT;
+                clickMessage("Результат поки недоступний");
             }
-            pulseResult();
             return;
         }
 
@@ -1480,6 +1483,18 @@ public final class CiOverlayService extends Service {
             if (!projection.optString("message", "").trim().isEmpty()) return true;
         }
         return !result.optString("answer", "").trim().isEmpty();
+    }
+
+    static org.json.JSONObject normalizeRuntimeResult(org.json.JSONObject result) {
+        if (result == null) return null;
+        try {
+            org.json.JSONObject copy = new org.json.JSONObject(result.toString());
+            if (copy.optString("answer", "").trim().isEmpty()
+                    && !copy.optString("message", "").trim().isEmpty()) {
+                copy.put("answer", copy.optString("message"));
+            }
+            return copy;
+        } catch (org.json.JSONException ignored) { return null; }
     }
 
     private void clearResultProjection() {

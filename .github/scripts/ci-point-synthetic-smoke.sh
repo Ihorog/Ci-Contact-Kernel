@@ -90,6 +90,15 @@ adb shell input swipe "$X" "$Y" "$X" "$((Y + HEIGHT / 8))" 200
 sleep 2
 adb shell input tap "$X" "$Y"
 for _ in $(seq 1 25); do
+  if adb shell dumpsys activity activities | grep -F CiWebActionActivity > /dev/null; then break; fi
+  sleep 1
+done
+adb shell dumpsys activity activities | grep -F CiWebActionActivity > /dev/null
+# Leave the web activity and reopen it from the same floating point.
+adb shell input keyevent KEYCODE_HOME
+sleep 1
+adb shell input tap "$X" "$Y"
+for _ in $(seq 1 25); do
   adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || continue
   adb exec-out cat /sdcard/window.xml > "$CI_SYNTHETIC_DIR/window.xml"
   if POINT="$(python3 - "$CI_SYNTHETIC_DIR/window.xml" <<'PY'

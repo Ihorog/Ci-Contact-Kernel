@@ -121,7 +121,18 @@ final class CiContextClient implements CiContextProvider {
                         executionPlane(resolvedEndpoint),
                         payload
                 );
-                if ("/ci/action".equals(path)) payload.put("local_operation_id", operationId);
+                if ("/ci/action".equals(path)) {
+                    JSONObject response = payload.optJSONObject("result");
+                    JSONObject card = body.optJSONObject("card");
+                    if (card != null && CiWebAction.matches(operationId, card, response)) {
+                        payload.put("local_operation_id", operationId);
+                        if (response.optString("query").trim().isEmpty()) {
+                            response.put("query", CiContextCard.from(card).intent);
+                        }
+                    } else {
+                        payload.remove("local_operation_id");
+                    }
+                }
                 syncCloud(operationId, callback);
                 deliverSuccess(callback, payload);
             } catch (Exception exc) {

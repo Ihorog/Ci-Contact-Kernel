@@ -8,6 +8,15 @@ import org.json.JSONObject;
 final class CiWebAction {
     private CiWebAction() { }
 
+    static boolean matches(String localId, JSONObject card, JSONObject result) {
+        if (localId.isEmpty() || result == null) return false;
+        String selected = result.optString("selected_card_id");
+        if (!selected.isEmpty() && !selected.equals(card.optString("id"))) return false;
+        JSONObject evidence = result.optJSONObject("evidence");
+        String sourceId = evidence == null ? "" : evidence.optString("operation_id");
+        return !sourceId.startsWith("ci-op-") || localId.equals(sourceId);
+    }
+
     static boolean needed(JSONObject result) {
         if (result == null || result.optBoolean("requires_confirmation")) return false;
         JSONObject projection = result.optJSONObject("projection");

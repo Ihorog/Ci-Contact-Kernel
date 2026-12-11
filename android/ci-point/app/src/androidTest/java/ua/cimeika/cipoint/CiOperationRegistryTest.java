@@ -48,7 +48,7 @@ public class CiOperationRegistryTest {
             String stored = registry.runtimeBinding(local).optString("operation_id");
             assertTrue(stored.equals("task-a") || stored.equals("task-b"));
             assertTrue(registry.hasRuntimeConflict(local));
-            registry.markCloudSync(local, true);
+            registry.finishCloudDispatch(local, true);
             assertTrue(registry.hasRuntimeConflict(local));
             assertEquals(0, registry.bindRuntime(local, response(stored)).length());
         } finally { pool.shutdownNow(); }
@@ -61,6 +61,18 @@ public class CiOperationRegistryTest {
         registry.close();
         registry = new CiOperationRegistry(context, databaseName);
         assertEquals("task-pending", registry.runtimeBinding(local).optString("operation_id"));
+    }
+
+    @Test public void ambiguousDispatchCannotBeRepeatedAfterRestart() throws Exception {
+        String local = registry.begin("/ci/action", new JSONObject());
+        assertTrue(registry.beginCloudDispatch(local));
+        assertFalse(registry.beginCloudDispatch(local));
+        registry.finishCloudDispatch(local, false);
+        registry.close();
+        registry = new CiOperationRegistry(context, databaseName);
+        assertFalse(registry.beginCloudDispatch(local));
+        assertFalse(registry.pendingCloudSync(16, "").contains(local));
+        assertEquals(1, registry.status().optInt("cloud_uncertain"));
     }
 
     @Test public void historyOmitsRuntimePayloadAndIncompleteBindingIsRejected() throws Exception {

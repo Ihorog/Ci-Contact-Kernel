@@ -213,6 +213,7 @@ final class CiContextClient implements CiContextProvider {
 
     private JSONObject syncCloudOne(String operationId) {
         boolean ok = false;
+        boolean dispatched = false;
         try {
             if (operationRegistry.hasRuntimeConflict(operationId)) return null;
             String endpoint = BuildConfig.CI_CLOUD_SIGNAL_URL;
@@ -229,6 +230,8 @@ final class CiContextClient implements CiContextProvider {
             signal.put("source", "ci-point");
             signal.put("priority", "normal");
             signal.put("operation", envelope);
+            if (!operationRegistry.beginCloudDispatch(operationId)) return null;
+            dispatched = true;
             JSONObject runtimeResponse = postJson(endpoint, signal, operationId);
             JSONObject binding = operationRegistry.bindRuntime(
                     operationId,
@@ -244,7 +247,7 @@ final class CiContextClient implements CiContextProvider {
         } catch (Exception ignored) {
             return null;
         } finally {
-            operationRegistry.markCloudSync(operationId, ok);
+            if (dispatched) operationRegistry.finishCloudDispatch(operationId, ok);
         }
     }
 

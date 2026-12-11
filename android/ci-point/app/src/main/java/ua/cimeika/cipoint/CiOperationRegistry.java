@@ -204,17 +204,22 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         return out;
     }
 
-    void markCloudSync(String operationId, boolean ok) {
-        if (operationId == null || operationId.isEmpty()) return;
+    boolean beginCloudDispatch(String operationId) {
+        if (operationId == null || operationId.isEmpty()) return false;
         ContentValues values = new ContentValues();
+        values.put("cloud_sync", "inflight");
         values.put("updated_at_ms", System.currentTimeMillis());
-        values.put("cloud_sync", ok ? "synced" : "deferred");
-        getWritableDatabase().update(
-                TABLE,
-                values,
-                "operation_id=? AND cloud_sync<>'conflict'",
-                new String[]{operationId}
-        );
+        return getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND cloud_sync IN ('pending','deferred')",
+                new String[]{operationId}) == 1;
+    }
+
+    void finishCloudDispatch(String operationId, boolean ok) {
+        ContentValues values = new ContentValues();
+        values.put("cloud_sync", ok ? "synced" : "uncertain");
+        values.put("updated_at_ms", System.currentTimeMillis());
+        getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND cloud_sync='inflight'", new String[]{operationId});
     }
 
     JSONObject bindRuntime(String operationId, JSONObject runtimeResponse) {
@@ -415,6 +420,8 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             out.put("resolved", resolved);
             out.put("cloud_pending", pending);
             out.put("runtime_bound", runtimeBound);
+            out.put("cloud_uncertain", scalar(db, "SELECT COUNT(*) FROM " + TABLE +
+                    " WHERE cloud_sync IN ('inflight','uncertain','conflict')"));
         } catch (Exception ignored) { }
         return out;
     }

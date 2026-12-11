@@ -8,6 +8,10 @@
   "keep_vars": true,
   "routes": [
     {
+      "pattern": "cimeika.com.ua/ci-point/action/",
+      "zone_name": "cimeika.com.ua"
+    },
+    {
       "pattern": "ciplus.cimeika.com.ua/*",
       "zone_name": "cimeika.com.ua"
     }

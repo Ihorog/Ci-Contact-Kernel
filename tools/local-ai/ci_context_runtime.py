@@ -13,6 +13,7 @@ routing{taskType,capability,environment,action},
 execution{mode,requiresConfirmation,status},evolution{onSuccess,onFailure}.
 taskType: compute|api_call|data_processing|file_operation|persona_transformation|integration|monitoring|deployment.
 environment — лише внутрішній виконавчий контекст, за замовчуванням system.
+Для явно потрібного введення розгорнутої текстової відповіді в поточній дії використовуй request_web_input.
 action за замовчуванням resolve_intent. Не створюй меню або назви модулів як навігацію."""
 
 RUNTIME_CONTEXT_FIELDS = (
@@ -297,6 +298,8 @@ def execute_context_card(payload, process_intent, finalize_result, resolver):
             "processor": "context-card",
         }, context)
 
+    if action == "request_web_input" and not execution.get("requiresConfirmation") and not result.get("requires_confirmation"):
+        result["projection"] = {"surface": "web", "input": "text", "message": "Введіть відповідь для цієї дії."}
     result["selected_card_id"] = card.get("id")
     next_context = dict(context)
     next_context["last_result"] = result

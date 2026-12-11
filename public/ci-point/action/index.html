@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Дія Ci</title>
+<style>
+:root{color-scheme:dark;font:17px/1.5 system-ui,sans-serif;background:#111b26;color:#edf5ff}
+body{max-width:38rem;margin:0 auto;padding:clamp(1rem,5vw,3rem)}
+h1{font-size:1.55rem;line-height:1.25}p,button,h1{white-space:pre-wrap;overflow-wrap:anywhere}
+button,textarea{box-sizing:border-box;width:100%;font:inherit;color:inherit;background:#203445;border:1px solid #57758a;border-radius:.6rem;padding:.7rem;margin:.3rem 0}
+button{text-align:start;cursor:pointer}button:focus-visible,textarea:focus-visible{outline:3px solid #f8ce87}
+</style>
+<main><h1 id="title">Дія Ci</h1><p id="summary">Очікування поточної дії від Ci‑Point…</p>
+<div id="choices"></div><textarea id="input" aria-label="Ваша відповідь" maxlength="2048" rows="4" hidden></textarea>
+<button id="done" hidden>Повернути до Ci</button></main>
+<script>
+const title = document.getElementById('title');
+const summary = document.getElementById('summary');
+const input = document.getElementById('input');
+const done = document.getElementById('done');
+window.addEventListener('message', function receive(event) {
+  if (!event.ports[0] || window !== window.top) return;
+  if (event.data !== 'ci.point.connect.v1') return;
+  window.removeEventListener('message', receive);
+  const port = event.ports[0];
+  port.onmessage = ({data}) => {
+    let action;
+    try { action = JSON.parse(data); } catch { return; }
+    if (action.type !== 'ci.point.open.v1' || !action.operation_id || !Array.isArray(action.labels)) return;
+    port.onmessage = null;
+    render(action,port);
+  };
+  port.postMessage('ci.point.ready.v1');
+});
+function render(action,port) {
+  title.textContent = action.title;
+  summary.textContent = action.message;
+  let sent = false;
+  function finish(value) {
+    if (sent) return;
+    sent = true;
+    port.postMessage(JSON.stringify({type:'ci.point.return.v1',operation_id:action.operation_id,...value}));
+  }
+  action.labels.forEach((label,index) => {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = () => finish({index});
+    document.getElementById('choices').append(button);
+  });
+  if (!action.labels.length) {
+    input.hidden = !action.text_input;
+    done.hidden = false;
+    done.disabled = !!action.text_input;
+    input.oninput = () => { done.disabled = !input.value.trim(); };
+    done.onclick = () => finish(action.text_input ? {text:input.value.trim()} : {});
+  }
+}
+</script>
+</html>

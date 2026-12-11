@@ -18,11 +18,44 @@ card = {
 }
 
 
+web_card = {
+    **card, "id": "synthetic-web-choice", "label": "Вибрати запис",
+    "context": {"intent": "Вибрати запис", "state": "actual"},
+    "routing": {"action": "list_synthetic_items"},
+}
+
+
 class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != "/ci-point/action/":
+            self.send_error(404)
+            return
+        data = Path("public/ci-point/action/index.html").read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        web_mode = (directory / "web-mode").exists()
         if self.path == "/ci/context":
-            response = {"cards": [card]}
+            response = {"cards": [web_card if web_mode else card]}
+        elif self.path == "/ci/action" and web_mode:
+            operation_id = body.get("operation_id", "")
+            if (not operation_id.startswith("ci-op-") or
+                    body.get("card", {}).get("id") != web_card["id"]):
+                self.send_error(409)
+                return
+            with (directory / "web-operations").open("a") as out:
+                out.write(operation_id + "\n")
+            response = {"result": {
+                "query": "Вибрати запис", "action": "answer",
+                "projection": {"items": ["First", "Second", "Third", "Fourth"]},
+                "requires_confirmation": False,
+                "evidence": {"operation_id": operation_id, "source": "synthetic-local-executor"},
+            }}
         elif self.path == "/ci/action":
             operation_id = body.get("operation_id", "")
             if (receipt.exists() or not operation_id.startswith("ci-op-")

@@ -60,6 +60,15 @@ final class CiResultProjection {
             addCard(values.get(i), i, values.size(), screenWidth, screenHeight);
         }
         JSONObject evidence = result.optJSONObject("evidence");
+        if (BuildConfig.CI_SYNTHETIC_TEST && result.has("web_return") && !cards.isEmpty()) {
+            TextView first = cards.get(0);
+            first.post(() -> {
+                if (first.isShown() && first.getGlobalVisibleRect(new android.graphics.Rect())) {
+                    android.util.Log.i("CiPointSynthetic", "web-visible "
+                            + result.optString("local_operation_id") + " " + first.getText());
+                }
+            });
+        }
         if (BuildConfig.CI_SYNTHETIC_TEST && !cards.isEmpty()
                 && "ci-test.mp3 · 16 bytes".equals(values.get(0))
                 && evidence != null && evidence.optBoolean("verified", false)
@@ -150,7 +159,7 @@ final class CiResultProjection {
         p.y = y;
     }
 
-    private String labelOf(Object raw) {
+    static String labelOf(Object raw) {
         if (raw instanceof JSONObject) {
             JSONObject object = (JSONObject) raw;
             String label = object.optString("label", "");

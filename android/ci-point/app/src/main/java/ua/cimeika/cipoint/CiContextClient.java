@@ -121,6 +121,7 @@ final class CiContextClient implements CiContextProvider {
                         executionPlane(resolvedEndpoint),
                         payload
                 );
+                if ("/ci/action".equals(path)) payload.put("local_operation_id", operationId);
                 syncCloud(operationId, callback);
                 deliverSuccess(callback, payload);
             } catch (Exception exc) {

@@ -77,3 +77,44 @@ echo "CI_SYNTHETIC_HOLD_NO_DISPATCH=PASS"
 echo "CI_SYNTHETIC_DISPATCH=$OPERATION_ID"
 echo "CI_SYNTHETIC_VISIBLE=$OPERATION_ID"
 echo "CI_SYNTHETIC_TOUCH_RESULT=PASS"
+
+# A four-item result opens the full-screen page. Choose the fourth item and
+# match the actual Android overlay text to the executor's original operation.
+touch "$CI_SYNTHETIC_DIR/web-mode"
+adb shell am force-stop "$PACKAGE"
+adb shell am start -W -n "$PACKAGE/$ACTIVITY"
+sleep 3
+adb shell input keyevent KEYCODE_HOME
+sleep 1
+adb shell input swipe "$X" "$Y" "$X" "$((Y + HEIGHT / 8))" 200
+sleep 2
+adb shell input tap "$X" "$Y"
+for _ in $(seq 1 25); do
+  adb shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || continue
+  adb exec-out cat /sdcard/window.xml > "$CI_SYNTHETIC_DIR/window.xml"
+  if POINT="$(python3 - "$CI_SYNTHETIC_DIR/window.xml" <<'PY'
+import re, sys, xml.etree.ElementTree as ET
+for node in ET.parse(sys.argv[1]).iter("node"):
+    if "Fourth" not in (node.get("text"), node.get("content-desc")):
+        continue
+    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+    print((x1+x2)//2, (y1+y2)//2)
+    break
+else:
+    sys.exit(1)
+PY
+  )"; then break; fi
+  sleep 1
+done
+test -n "$POINT"
+read -r WEB_X WEB_Y <<< "$POINT"
+adb shell input tap "$WEB_X" "$WEB_Y"
+for _ in $(seq 1 25); do
+  LOG="$(adb logcat -d -s CiPointSynthetic:I)"
+  [[ "$LOG" == *"web-visible "* ]] && break
+  sleep 1
+done
+test "$(wc -l < "$CI_SYNTHETIC_DIR/web-operations")" -eq 1
+WEB_ID="$(cat "$CI_SYNTHETIC_DIR/web-operations")"
+[[ "$(grep -Fc "web-visible $WEB_ID Fourth" <<< "$LOG")" == 1 ]]
+echo "CI_WEB_RETURN=$WEB_ID Fourth"

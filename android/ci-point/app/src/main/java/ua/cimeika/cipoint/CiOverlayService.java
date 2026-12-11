@@ -28,6 +28,7 @@ import android.view.animation.OvershootInterpolator;
 import android.widget.ImageView;
 
 public final class CiOverlayService extends Service {
+    static final String ACTION_WEB_RETURN = "ua.cimeika.cipoint.WEB_RETURN";
     public static final String ACTION_SHOW = "ua.cimeika.cipoint.SHOW";
     public static final String ACTION_HIDE = "ua.cimeika.cipoint.HIDE";
     public static final String ACTION_CI_CLICK = "ua.cimeika.ci.action.CLICK";
@@ -61,6 +62,7 @@ public final class CiOverlayService extends Service {
     private CiVoiceController voiceController;
     private CiResultProjection resultProjection;
     private CiContextProvider contextProvider;
+    private CiOperationRegistry webRegistry;
     private CiContextHalo contextHalo;
     private CiWatchHalo watchHalo;
     private CiGestureRouter gestureRouter;
@@ -88,6 +90,10 @@ public final class CiOverlayService extends Service {
 
     private void clickContext(CiContextCard target) {
         if (clickInFlight == contextGeneration) return;
+        String ready = webRegistry.webId("ready");
+        if (!ready.isEmpty()) { presentWebReturn(ready); return; }
+        String pending = webRegistry.webId("pending");
+        if (!pending.isEmpty()) { openWeb(pending); return; }
         clearWatchHalo();
         if (target != null && ciPhase != CiPhase.CONFIRM) {
             if (target != activeTarget()) return;
@@ -185,6 +191,7 @@ public final class CiOverlayService extends Service {
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resultProjection = new CiResultProjection(this, windowManager);
         contextProvider = new CiContextClient(this);
+        webRegistry = new CiOperationRegistry(this);
         gestureRouter = new CiGestureRouter();
         swipeVisuals = new CiSwipeVisualLayer(this, windowManager);
         externalAssistant = new ChatGptAndroidAdapter(this);
@@ -239,6 +246,9 @@ public final class CiOverlayService extends Service {
         if (activePoint == null && Settings.canDrawOverlays(this)) {
             attachCi();
         }
+        String ready = webRegistry.webId("ready");
+        if (!ready.isEmpty() && (!ACTION_WEB_RETURN.equals(action)
+                || ready.equals(intent.getStringExtra(CiWebActionActivity.ID)))) presentWebReturn(ready);
         if (ACTION_SHOW.equals(action) && prefs != null) {
             prefs.edit().putBoolean(PREF_HIDDEN, false).apply();
             if (overlayState == OverlayState.HIDDEN) revealFromHidden(false);
@@ -260,6 +270,7 @@ public final class CiOverlayService extends Service {
         if (voiceController != null) voiceController.close();
         voiceController = null;
         invalidateContextRequests();
+        if (webRegistry != null) webRegistry.close();
         if (contextProvider != null) contextProvider.close();
         contextProvider = null;
         gestureRouter = null;
@@ -1111,11 +1122,40 @@ public final class CiOverlayService extends Service {
         requestContext("card_branch", "left", state);
     }
 
+    private void openWeb(String id) {
+        try {
+            startActivity(new Intent(this, CiWebActionActivity.class)
+                    .putExtra(CiWebActionActivity.ID, id)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            webRegistry.closeWeb(id, "pending", "cancelled");
+            clickMessage("Не вдалося відкрити вебінтерфейс Ci.");
+        }
+    }
+
+    private void presentWebReturn(String id) {
+        org.json.JSONObject result = webRegistry.webData(id, "ready");
+        if (result == null || pointParams == null || overlayState == OverlayState.HIDDEN) return;
+        invalidateContextRequests();
+        clearContextHalo();
+        lastDisplayableResult = result;
+        ciPhase = CiPhase.RESULT;
+        showResultProjection(result);
+        if (resultProjection.isVisible()) webRegistry.closeWeb(id, "ready", "shown");
+    }
+
     private void handleContextActionPayload(org.json.JSONObject payload, long generation) {
         if (payload == null || generation != contextGeneration) return;
         org.json.JSONObject result = payload.optJSONObject("result");
         if (result != null) {
             if (isDisplayableResult(result)) lastDisplayableResult = result;
+            String id = payload.optString("local_operation_id");
+            if (CiWebAction.needed(result) && webRegistry.prepareWeb(id, result)) {
+                clearContextHalo();
+                openWeb(id);
+                return;
+            }
             showResultProjection(result);
             String action = result.optString("action", "answer");
             if (result.optBoolean("requires_confirmation", false)) {
@@ -1148,6 +1188,11 @@ public final class CiOverlayService extends Service {
     private void handleRuntimeBinding(org.json.JSONObject binding) {
         if (binding == null || binding.length() == 0) return;
         lastRuntimeBinding = binding;
+        // An acknowledgement for this operation can arrive after its web selection.
+        // Keep the selection visible while still allowing later approval or error states.
+        if ("COMPLETED".equalsIgnoreCase(binding.optString("state")) && lastDisplayableResult != null
+                && lastDisplayableResult.has("web_return") && binding.optString("local_operation_id")
+                        .equals(lastDisplayableResult.optString("local_operation_id"))) return;
 
         String runtimeState = binding.optString("state", "")
                 .trim()

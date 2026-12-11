@@ -17,7 +17,7 @@ import java.util.UUID;
 
 final class CiOperationRegistry extends SQLiteOpenHelper {
     private static final String DB_NAME = "ci_operation_registry.db";
-    private static final int DB_VERSION = 2;
+    private static final int DB_VERSION = 3;
     private static final String TABLE = "operation_log";
     private static final int MAX_LOCAL_JSON = 16_384;
 
@@ -43,7 +43,8 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                         "runtime_operation_id TEXT NOT NULL DEFAULT ''," +
                         "runtime_state TEXT NOT NULL DEFAULT ''," +
                         "runtime_verified INTEGER NOT NULL DEFAULT 0," +
-                        "runtime_payload_json TEXT NOT NULL DEFAULT '{}'" +
+                        "runtime_payload_json TEXT NOT NULL DEFAULT '{}'," +
+                        "web_state TEXT NOT NULL DEFAULT '', web_json TEXT" +
                         ")"
         );
         db.execSQL(
@@ -75,6 +76,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                     "ALTER TABLE " + TABLE +
                             " ADD COLUMN runtime_payload_json TEXT NOT NULL DEFAULT '{}'"
             );
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN web_state TEXT NOT NULL DEFAULT ''");
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN web_json TEXT");
         }
     }
 
@@ -414,10 +419,59 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         }
     }
 
+    boolean prepareWeb(String id, JSONObject result) {
+        if (id.isEmpty() || !CiWebAction.needed(result)) return false;
+        String json = result.toString();
+        if (json.length() > 262144) return false;
+        ContentValues values = new ContentValues();
+        values.put("web_state", "pending");
+        values.put("web_json", json);
+        return getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND kind='action' AND status='resolved' AND web_state=''" +
+                " AND NOT EXISTS (SELECT 1 FROM " + TABLE + " WHERE web_state IN ('pending','ready'))",
+                new String[]{id}) == 1;
+    }
+
+    String webId(String state) {
+        try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"operation_id"},
+                "web_state=?", new String[]{state}, null, null, null, "1")) {
+            return c.moveToFirst() ? c.getString(0) : "";
+        }
+    }
+
+    JSONObject webData(String id, String state) {
+        try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"web_json"},
+                "operation_id=? AND web_state=?", new String[]{id, state}, null, null, null)) {
+            return c.moveToFirst() ? new JSONObject(c.getString(0)) : null;
+        } catch (org.json.JSONException e) { return null; }
+    }
+
+    boolean finishWeb(String id, JSONObject reply) {
+        JSONObject saved = webData(id, "pending");
+        if (saved == null) return false;
+        try {
+            JSONObject result = CiWebAction.resolve(id, saved, reply);
+            if (result == null) return false;
+            ContentValues values = new ContentValues();
+            values.put("web_state", "ready");
+            values.put("web_json", result.toString());
+            return getWritableDatabase().update(TABLE, values, "operation_id=? AND web_state='pending'",
+                    new String[]{id}) == 1;
+        } catch (org.json.JSONException e) { return false; }
+    }
+
+    void closeWeb(String id, String state, String next) {
+        ContentValues values = new ContentValues();
+        values.put("web_state", next);
+        if ("cancelled".equals(next)) values.putNull("web_json");
+        getWritableDatabase().update(TABLE, values, "operation_id=? AND web_state=?",
+                new String[]{id, state});
+    }
+
     private void prune() {
         getWritableDatabase().execSQL(
                 "DELETE FROM " + TABLE +
-                        " WHERE operation_id IN (" +
+                        " WHERE web_state NOT IN ('pending','ready') AND operation_id IN (" +
                         "SELECT operation_id FROM " + TABLE +
                         " ORDER BY created_at_ms DESC LIMIT -1 OFFSET 512)"
         );

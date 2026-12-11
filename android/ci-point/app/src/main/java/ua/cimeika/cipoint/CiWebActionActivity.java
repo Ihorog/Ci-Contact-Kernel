@@ -42,6 +42,17 @@ public final class CiWebActionActivity extends Activity {
         web.getSettings().setAllowFileAccess(false);
         web.getSettings().setAllowContentAccess(false);
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (!"field".equals(BuildConfig.BUILD_TYPE)) return null;
+                if (request.isForMainFrame() && "GET".equals(request.getMethod())
+                        && PAGE.equals(request.getUrl().toString())) {
+                    try {
+                        return new WebResourceResponse("text/html", "UTF-8", getAssets().open("index.html"));
+                    } catch (java.io.IOException ignored) { /* Return an unavailable page below. */ }
+                }
+                return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found",
+                        java.util.Collections.emptyMap(), new java.io.ByteArrayInputStream(new byte[0]));
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return true; // This single document uses a message port and never navigates.
             }

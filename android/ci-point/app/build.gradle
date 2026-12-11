@@ -89,8 +89,7 @@ android {
             applicationIdSuffix '.field'
             debuggable false
             manifestPlaceholders = [ciAppLabel: 'Ci · Перевірка']
-            buildConfigField 'String', 'CI_WEB_ORIGIN',
-                    '"https://ci-contact-kernel-git-ci-p2-ci-point-operation-binding-cimeika.vercel.app"'
+            buildConfigField 'String', 'CI_WEB_ORIGIN', '"https://appassets.androidplatform.net"'
             buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '""'
             buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL', '""'
             buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '""'
@@ -110,6 +109,9 @@ android {
                     ciStableSigningReady.toString()
         }
     }
+
+    // Bundle exactly the PR web document in the offline field candidate.
+    sourceSets.field.assets.srcDir(rootProject.file('../../public/ci-point/action'))
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

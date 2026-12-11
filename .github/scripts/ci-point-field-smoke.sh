@@ -4,8 +4,11 @@ set -euo pipefail
 APK=android/ci-point/app/build/outputs/apk/field/app-field.apk
 PACKAGE=ua.cimeika.ci.click17.field
 # No local fixture server or adb reverse is needed for the phone candidate.
-adb reverse --list
 test -z "$(adb reverse --list)"
+adb shell cmd connectivity airplane-mode enable
+adb shell svc wifi disable
+trap 'adb shell cmd connectivity airplane-mode disable; adb shell svc wifi enable' EXIT
+test "$(adb shell settings get global airplane_mode_on | tr -d '\r')" = 1
 adb shell am force-stop ua.cimeika.ci.click17.synthetic
 adb shell am force-stop ua.cimeika.ci.click17
 adb shell am force-stop ua.cimeika.ci
@@ -32,5 +35,5 @@ for _ in $(seq 1 20); do
   sleep 1
 done
 [[ "$(grep -Fc "web-visible $ID Четвертий" <<< "$LOG")" == 1 ]]
-echo "CI_FIELD_HTTPS_RETURN=$ID Четвертий"
+echo "CI_FIELD_OFFLINE_RETURN=$ID Четвертий"
 sha256sum "$APK"

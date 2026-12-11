@@ -117,19 +117,17 @@ jobs:
         run: ./gradlew :app:assembleSynthetic --stacktrace
         working-directory: android/ci-point
 
-      - name: Build phone candidate for the verified HTTPS preview
+      - name: Build and verify the standalone phone candidate
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 116
-        env:
-          CI_FIELD_WEB_ORIGIN: https://ci-contact-kernel-git-ci-p2-ci-point-operation-binding-cimeika.vercel.app
         run: |
-          page="$RUNNER_TEMP/ci-field-preview.html"
-          for _ in $(seq 1 24); do
-            if curl --max-time 10 --fail --silent --show-error "$CI_FIELD_WEB_ORIGIN/ci-point/action/" -o "$page" && cmp -s "$page" public/ci-point/action/index.html; then break; fi
-            sleep 5
-          done
-          cmp "$page" public/ci-point/action/index.html
-          sha256sum "$page"
           (cd android/ci-point && ./gradlew :app:assembleField)
+          apk=android/ci-point/app/build/outputs/apk/field/app-field.apk
+          unzip -p "$apk" assets/index.html | cmp - public/ci-point/action/index.html
+          build_tools="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          "$build_tools/apksigner" verify --print-certs "$apk"
+          "$build_tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/ci-field-permissions"
+          if grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/ci-field-permissions"; then exit 1; fi
+          sha256sum public/ci-point/action/index.html "$apk"
 
       - name: Enable KVM access
         run: |

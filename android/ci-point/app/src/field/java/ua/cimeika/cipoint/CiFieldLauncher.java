@@ -12,7 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Phone-only fixture for the PR preview. The overlay, journal and web return are the app's. */
+/** Offline phone fixture for the PR web document. The overlay, journal and web return are the app's. */
 public final class CiFieldLauncher extends Activity {
     private static final int OVERLAY = 1;
 

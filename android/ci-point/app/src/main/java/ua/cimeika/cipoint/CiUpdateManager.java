@@ -46,6 +46,7 @@ final class CiUpdateManager {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final SharedPreferences prefs;
     private volatile boolean closed;
+    private volatile boolean ready;
     private Runnable periodicCheck;
 
     CiUpdateManager(Context context, Callback callback) {
@@ -55,8 +56,11 @@ final class CiUpdateManager {
     }
 
     void start() {
-        JSONObject cached = readyUpdate();
-        if (cached != null) deliverReady(cached);
+        executor.execute(() -> {
+            JSONObject cached = readyUpdate();
+            ready = cached != null;
+            if (cached != null && !closed) deliverReady(cached);
+        });
         checkNow();
         periodicCheck = new Runnable() {
             @Override public void run() {
@@ -80,6 +84,7 @@ final class CiUpdateManager {
                 update.put("local_path", apk.getAbsolutePath());
                 update.put("state", "update_ready");
                 prefs.edit().putString(PREF_READY, update.toString()).apply();
+                ready = true;
                 deliverReady(update);
             } catch (Exception exc) {
                 deliverState("update_check_failed", evidence("error", exc.getClass().getSimpleName()));
@@ -88,7 +93,7 @@ final class CiUpdateManager {
     }
 
     boolean hasReadyUpdate() {
-        return readyUpdate() != null;
+        return ready;
     }
 
     JSONObject readyUpdate() {
@@ -106,8 +111,7 @@ final class CiUpdateManager {
     }
 
     boolean installReady() {
-        JSONObject update = readyUpdate();
-        if (update == null) return false;
+        if (!ready || closed) return false;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !context.getPackageManager().canRequestPackageInstalls()) {
@@ -117,10 +121,23 @@ final class CiUpdateManager {
             );
             settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(settings);
-            deliverState("install_permission_required", update);
+            deliverState("install_permission_required", new JSONObject());
             return true;
         }
 
+        executor.execute(() -> {
+            JSONObject update = readyUpdate();
+            if (update == null) {
+                ready = false;
+                deliverState("installer_failed", evidence("error", "verification_failed"));
+                return;
+            }
+            mainHandler.post(() -> { if (!closed) installVerified(update); });
+        });
+        return true;
+    }
+
+    private void installVerified(JSONObject update) {
         try {
             File apk = new File(update.getString("local_path"));
             Uri uri = FileProvider.getUriForFile(
@@ -138,23 +155,21 @@ final class CiUpdateManager {
             install.putExtra(Intent.EXTRA_RETURN_RESULT, false);
             context.startActivity(install);
             deliverState("installer_opened", update);
-            return true;
         } catch (Exception exc) {
             deliverState("installer_failed", evidence("error", exc.getClass().getSimpleName()));
-            return false;
         }
     }
 
     void acknowledgeInstalledVersion() {
-        JSONObject update = readyUpdate();
-        if (update == null) return;
-        if (compareVersions(
-                BuildConfig.VERSION_NAME,
-                update.optString("version", "0")
-        ) >= 0) {
-            prefs.edit().remove(PREF_READY).apply();
-            deliverState("update_installed", update);
-        }
+        executor.execute(() -> {
+            JSONObject update = readyUpdate();
+            if (update == null) return;
+            if (compareVersions(BuildConfig.VERSION_NAME, update.optString("version", "0")) >= 0) {
+                prefs.edit().remove(PREF_READY).apply();
+                ready = false;
+                deliverState("update_installed", update);
+            }
+        });
     }
 
     void close() {

@@ -101,7 +101,7 @@ public final class CiOverlayService extends Service {
             return;
         }
         vibrate();
-        if (ciPhase == CiPhase.CONFIRM && pendingUpdate == null) {
+        if (ciPhase == CiPhase.CONFIRM) {
             if (lastDisplayableResult != null && lastDisplayableResult.optBoolean("requires_confirmation")) {
                 showResultProjection(lastDisplayableResult);
             } else {
@@ -448,15 +448,6 @@ public final class CiOverlayService extends Service {
         pendingSingleTap = () -> {
             lastTapUpTime = 0;
             pendingSingleTap = null;
-            if (pendingUpdate != null && pendingUpdate == updateAtTap
-                    && updateManager != null
-                    && updateManager.hasReadyUpdate()) {
-                vibrate();
-                ciPhase = CiPhase.CONFIRM;
-                setState(OverlayState.CONTEXT);
-                updateManager.installReady();
-                return;
-            }
             if (overlayState == OverlayState.HIDDEN) {
                 revealFromHidden(false);
                 return;
@@ -470,6 +461,15 @@ public final class CiOverlayService extends Service {
                 pulseResult();
                 return;
             }
+            if (overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE
+                    && selected == null && pendingUpdate != null && pendingUpdate == updateAtTap
+                    && updateManager != null && updateManager.hasReadyUpdate()) {
+                vibrate();
+                boolean installerPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                        || getPackageManager().canRequestPackageInstalls();
+                if (updateManager.installReady() && installerPermission) pendingUpdate = null;
+                return;
+            }
             clickContext(selected);
         };
         handler.postDelayed(pendingSingleTap, DOUBLE_TAP_MS);
@@ -478,8 +478,6 @@ public final class CiOverlayService extends Service {
     private void handleUpdateReady(org.json.JSONObject update) {
         if (update == null || update.length() == 0) return;
         pendingUpdate = update;
-        ciPhase = CiPhase.CONFIRM;
-        setState(OverlayState.CONTEXT);
 
         Intent event = new Intent(ACTION_CI_RESULT);
         event.putExtra("timestamp", System.currentTimeMillis());
@@ -490,7 +488,7 @@ public final class CiOverlayService extends Service {
         event.setPackage(getPackageName());
         sendBroadcast(event);
 
-        if (ciLogo != null) {
+        if (ciLogo != null && overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE) {
             ciLogo.animate().cancel();
             ciLogo.animate()
                     .scaleX(1.16f).scaleY(1.16f)

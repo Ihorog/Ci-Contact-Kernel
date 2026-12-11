@@ -1,0 +1,15 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { admitTelegram } = require('../src/ci/telegramContact');
+const secret = 'a'.repeat(40);
+const cfg = { secret, botId: '7', bindings: [{ chatId: '-100', userId: '12' }] };
+const update = { update_id: 4, message: { message_id: 9, chat: { id: -100, type: 'supergroup' }, from: { id: 12, is_bot: false }, text: '/ci@Cimeika_bot test', message_thread_id: 3 } };
+test('unconfigured fails closed', () => assert.equal(admitTelegram({}, secret, update).status, 503));
+test('invalid secret rejected', () => assert.equal(admitTelegram(cfg, 'bad', update).status, 401));
+test('authorized command, stable identity and return address', () => { const a=admitTelegram(cfg, secret, update); assert.equal(a.code,'candidate'); assert.deepEqual(a.envelope,{source:'telegram',idempotencyKey:'telegram:7:4',intent:'test',returnAddress:{chatId:'-100',messageId:9,threadId:3}}); assert.deepEqual(admitTelegram(cfg,secret,update),a); });
+test('unknown user ignored', () => assert.equal(admitTelegram(cfg,secret,{...update,message:{...update.message,from:{id:13,is_bot:false}}}).code,'ignored'));
+test('ordinary group text ignored', () => assert.equal(admitTelegram(cfg,secret,{...update,message:{...update.message,text:'hello'}}).code,'ignored'));
+test('channel post ignored', () => assert.equal(admitTelegram(cfg,secret,{update_id:4,channel_post:update.message}).code,'ignored'));
+test('invalid update rejected', () => assert.equal(admitTelegram(cfg,secret,{update_id:'4'}).status,400));
+test('anonymous sender ignored', () => assert.equal(admitTelegram(cfg,secret,{...update,message:{...update.message,sender_chat:{id:-100}}}).code,'ignored'));

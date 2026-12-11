@@ -39,10 +39,10 @@ jobs:
       stable_signing: ${{ steps.signing.outputs.ready }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -51,7 +51,9 @@ jobs:
         run: python3 -m unittest discover -s tools/local-ai -p 'test_*.py'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Static check local AI
         run: python3 -m py_compile tools/local-ai/*.py
@@ -161,14 +163,14 @@ jobs:
 
       - name: Upload tested phone candidate
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 116
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-point-field-apk
           path: android/ci-point/app/build/outputs/apk/field/app-field.apk
           if-no-files-found: error
 
       - name: Upload hardened APK candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-point-release-apk
           path: android/ci-point/app/build/outputs/apk/release/app-release.apk
@@ -182,7 +184,7 @@ jobs:
       contents: write
     steps:
       - name: Download verified APK
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-point-release-apk
           path: delivery

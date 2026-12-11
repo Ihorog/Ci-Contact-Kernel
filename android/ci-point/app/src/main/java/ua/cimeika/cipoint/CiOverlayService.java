@@ -132,17 +132,21 @@ public final class CiOverlayService extends Service {
             clickMessage("Офлайн · немає збереженої дії");
             return;
         }
+        org.json.JSONArray actualCards = new org.json.JSONArray();
         if (cards != null) for (int i = 0; i < cards.length(); i++) {
             org.json.JSONObject item = cards.optJSONObject(i);
             if (item == null || item.optJSONObject("context") == null
                     || !"actual".equals(item.optJSONObject("context").optString("state"))) continue;
+            actualCards.put(item);
+        }
+        if (actualCards.length() == 1) {
             org.json.JSONObject one = new org.json.JSONObject();
-            try { one.put("cards", new org.json.JSONArray().put(item)); }
-            catch (org.json.JSONException ignored) { break; }
+            try { one.put("cards", actualCards); }
+            catch (org.json.JSONException ignored) { return; }
             showContextHalo(one);
             return;
         }
-        clickMessage("Немає актуальної дії");
+        clickMessage(actualCards.length() > 1 ? "Оберіть одну з актуальних дій" : "Немає актуальної дії");
     }
     private long interactionGeneration;
 
@@ -1001,7 +1005,6 @@ public final class CiOverlayService extends Service {
                 } else handleVoiceError(error);
             }
             @Override public void onRuntimeState(org.json.JSONObject binding) {
-                if (generation != contextGeneration) return;
                 handleRuntimeBinding(binding);
             }
         });
@@ -1080,7 +1083,6 @@ public final class CiOverlayService extends Service {
                 handleVoiceError(error);
             }
             @Override public void onRuntimeState(org.json.JSONObject binding) {
-                if (generation != contextGeneration) return;
                 handleRuntimeBinding(binding);
             }
         });
@@ -1166,6 +1168,7 @@ public final class CiOverlayService extends Service {
         );
         event.putExtra("runtime_state", runtimeState);
         event.putExtra("verified", verified);
+        event.setPackage(getPackageName());
         sendBroadcast(event);
 
         if ("WAITING_APPROVAL".equals(runtimeState)) {

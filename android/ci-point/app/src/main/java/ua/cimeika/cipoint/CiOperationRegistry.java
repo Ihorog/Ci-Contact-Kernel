@@ -210,7 +210,9 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
 
     JSONObject bindRuntime(String operationId, JSONObject runtimeResponse) {
         JSONObject binding = parseRuntimeBinding(runtimeResponse);
-        if (operationId == null || operationId.isEmpty() || binding.length() == 0) {
+        if (operationId == null || operationId.isEmpty()
+                || binding.optString("operation_id", "").isEmpty()
+                || binding.optString("state", "").isEmpty()) {
             return binding;
         }
 
@@ -218,6 +220,14 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             binding.put("local_operation_id", operationId);
         } catch (Exception ignored) { }
 
+        JSONObject existing = runtimeBinding(operationId);
+        String existingId = existing.optString("operation_id", "");
+        String incomingId = binding.optString("operation_id", "");
+        // A retry must never silently replace the causal Runtime operation.
+        if (!existingId.isEmpty() && !existingId.equals(incomingId)) return existing;
+
+        try { binding.put("payload", runtimeResponse == null ? new JSONObject() : runtimeResponse); }
+        catch (Exception ignored) { }
         ContentValues values = new ContentValues();
         values.put("updated_at_ms", System.currentTimeMillis());
         values.put(
@@ -300,10 +310,12 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 );
             }
 
-            if (!runtimeId.isEmpty()) out.put("operation_id", runtimeId);
-            if (!state.isEmpty()) out.put("state", state);
+            if (runtimeId.isEmpty() || state.isEmpty()) return new JSONObject();
+            out.put("operation_id", runtimeId);
+            out.put("state", state);
             out.put("verified", verified);
             out.put("local_operation_id", "");
+            out.put("payload", runtimeResponse);
         } catch (Exception ignored) { }
         return out;
     }
@@ -324,7 +336,8 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 new String[]{
                         "operation_id", "created_at_ms", "kind",
                         "context_json", "status", "execution_plane",
-                        "evidence_json"
+                        "evidence_json", "runtime_operation_id", "runtime_state",
+                        "runtime_verified", "runtime_payload_json"
                 },
                 selection,
                 args,
@@ -344,6 +357,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                     row.put("status", cursor.getString(4));
                     row.put("execution_plane", cursor.getString(5));
                     row.put("evidence", parseObject(cursor.getString(6)));
+                    row.put("runtime_operation_id", cursor.getString(7));
+                    row.put("runtime_state", cursor.getString(8));
+                    row.put("runtime_verified", cursor.getInt(9) == 1);
+                    row.put("runtime_payload", parseObject(cursor.getString(10)));
                     out.put(row);
                 } catch (Exception ignored) { }
             }

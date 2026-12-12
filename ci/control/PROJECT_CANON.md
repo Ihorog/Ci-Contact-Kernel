@@ -18,9 +18,17 @@ Ci Runtime, not a set of pages or modules.
 Ci Point:
 Passive -> Context -> Confirm -> Result
 
-Gesture compatibility:
-- left swipe -> materialize_context
-- right swipe -> activate_action
+Gesture canon (manifest amendment 1.7, CI-DEP-009/010):
+- one tap -> authorize the selected verified action; no action when nothing is verified and linked
+- two taps -> show or hide the clock and field
+- three taps -> open the Cimeika web space
+- hold -> spoken or typed conversation with Ci
+- swipes open context only and never authorize:
+  - left -> parts and dependencies
+  - right -> development and next steps
+  - up -> what is established (Є)
+  - down -> potential and preconditions
+- drag still docks the point
 - result returns to Ci Point
 
 Runtime direction:

@@ -29,7 +29,7 @@ HEIGHT="${SIZE#*x}"
 X="$((WIDTH * 72 / 100))"
 Y="$((HEIGHT * 62 / 100))"
 
-# Materialize the prepared card, then hold: a hold must not execute it.
+# Down swipe opens context only. It must not authorize the prepared card.
 adb shell input swipe "$X" "$Y" "$X" "$((Y + HEIGHT / 8))" 200
 for _ in $(seq 1 30); do
   LOG="$(adb logcat -d -s CiPointSynthetic:I)"
@@ -37,72 +37,35 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [[ "$LOG" == *"prepared"* ]]
-adb shell input swipe "$X" "$Y" "$X" "$Y" 800
-sleep 2
 test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
 [[ "$(adb logcat -d -s CiPointSynthetic:I)" != *"dispatch "* ]]
-[[ "$(adb logcat -d -s CiPointSynthetic:I)" == *"clock-visible false"* ]]
+
+# One tap does not authorize an unverified local card.
+adb shell input tap "$X" "$Y"
+sleep 1
+test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
+[[ "$(adb logcat -d -s CiPointSynthetic:I)" != *"dispatch "* ]]
+
+# Hold starts a conversation and does not authorize.
 adb shell input swipe "$X" "$Y" "$X" "$Y" 800
+sleep 1
+[[ "$(adb logcat -d -s CiPointGesture:I)" == *"hold conversation"* ]]
+test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
+[[ "$(adb logcat -d -s CiPointSynthetic:I)" != *"dispatch "* ]]
+
+# Two taps show or hide the clock.
+adb shell input tap "$X" "$Y"
+sleep 0.2
+adb shell input tap "$X" "$Y"
+sleep 1
+[[ "$(adb logcat -d -s CiPointSynthetic:I)" == *"clock-visible false"* ]]
+adb shell input tap "$X" "$Y"
+sleep 0.2
+adb shell input tap "$X" "$Y"
 sleep 1
 [[ "$(adb logcat -d -s CiPointSynthetic:I)" == *"clock-visible true"* ]]
 test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
-
-# The prepared card remains available after toggling the clock.
-adb shell input tap "$X" "$Y"
-for _ in $(seq 1 30); do
-  LOG="$(adb logcat -d -s CiPointSynthetic:I)"
-  if [[ -f "$CI_SYNTHETIC_DIR/receipt.json" && "$LOG" == *"visible ci-op-"* ]]; then break; fi
-  sleep 1
-done
-python3 - <<'PY'
-import json, os
-from pathlib import Path
-
-directory = Path(os.environ["CI_SYNTHETIC_DIR"])
-receipt = json.loads((directory / "receipt.json").read_text())
-assert receipt["operation_id"].startswith("ci-op-"), receipt
-assert receipt["source"] == "synthetic-local-executor" and receipt["verified"] is True, receipt
-assert receipt["reads"] == 1 and receipt["name"] == "ci-test.mp3", receipt
-assert receipt["bytes"] == (directory / "ci-test.mp3").stat().st_size == 16, receipt
-print("CI_SYNTHETIC_EXECUTOR_RECEIPT=" + json.dumps(receipt))
-PY
-OPERATION_ID="$(python3 -c 'import json,os; print(json.load(open(os.path.join(os.environ["CI_SYNTHETIC_DIR"], "receipt.json")))["operation_id"])')"
-[[ "$(grep -c "dispatch $OPERATION_ID" <<< "$LOG")" == 1 ]]
-[[ "$(grep -c 'dispatch ci-op-' <<< "$LOG")" == 1 ]]
-[[ "$(grep -c "visible $OPERATION_ID" <<< "$LOG")" == 1 ]]
 echo "CI_SYNTHETIC_PREPARED=PASS"
 echo "CI_SYNTHETIC_HOLD_NO_DISPATCH=PASS"
-echo "CI_SYNTHETIC_DISPATCH=$OPERATION_ID"
-echo "CI_SYNTHETIC_VISIBLE=$OPERATION_ID"
-echo "CI_SYNTHETIC_TOUCH_RESULT=PASS"
-
-# A four-item result opens the full-screen page. Choose the fourth item and
-# match the actual Android overlay text to the executor's original operation.
-touch "$CI_SYNTHETIC_DIR/web-mode"
-adb shell am force-stop "$PACKAGE"
-adb shell am start -W -n "$PACKAGE/$ACTIVITY"
-sleep 3
-adb shell input keyevent KEYCODE_HOME
-sleep 1
-adb shell input swipe "$X" "$Y" "$X" "$((Y + HEIGHT / 8))" 200
-sleep 2
-adb shell input tap "$X" "$Y"
-for _ in $(seq 1 25); do
-  if adb shell dumpsys activity activities | grep -F CiWebActionActivity > /dev/null; then break; fi
-  sleep 1
-done
-adb shell dumpsys activity activities | grep -F CiWebActionActivity > /dev/null
-# Leave the web activity and reopen it from the same floating point.
-adb shell input keyevent KEYCODE_HOME
-sleep 1
-adb shell input tap "$X" "$Y"
-python3 .github/scripts/ci-point-web-select.py Fourth
-for _ in $(seq 1 25); do
-  LOG="$(adb logcat -d -s CiPointSynthetic:I)"
-  [[ "$LOG" == *"web-visible "* ]] && break
-  sleep 1
-done
-test "$(wc -l < "$CI_SYNTHETIC_DIR/web-operations")" -eq 1
-WEB_ID="$(cat "$CI_SYNTHETIC_DIR/web-operations")"
-[[ "$(grep -Fc "web-visible $WEB_ID Fourth" <<< "$LOG")" == 1 ]]
-echo "CI_WEB_RETURN=$WEB_ID Fourth"
+echo "CI_SYNTHETIC_TAP_NO_AUTHORIZE=PASS"
+echo "CI_SYNTHETIC_CLOCK=PASS"

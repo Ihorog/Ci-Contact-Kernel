@@ -59,33 +59,43 @@ SHORT_PX="$((16 * DENSITY / 160))"
 SWIPE_PX="$((96 * DENSITY / 160))"
 
 adb shell input tap "$X" "$Y"
-CONTACT_LOG=""
-for _ in $(seq 1 60); do
-  CONTACT_LOG="$(adb logcat -d -s CiPointContact:I)"
-  if [[ "$CONTACT_LOG" == *"no-link"* ]]; then break; fi
+GESTURE_LOG=""
+for _ in $(seq 1 30); do
+  GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
+  [[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 1 ]] && break
   sleep 1
 done
-[[ "$(grep -c no-link <<< "$CONTACT_LOG")" == 1 ]] || {
-  echo "Expected one honest no-link from one logo tap"
-  printf '%s\n' "$CONTACT_LOG"
+[[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 1 ]] || {
+  echo "One tap must not authorize when nothing is verified"
+  printf '%s\n' "$GESTURE_LOG"
   exit 1
 }
 echo "CI_POINT_SINGLE_TAP=PASS"
-echo "CI_POINT_TAP_NO_LINK=PASS"
 
 # A move inside the old tap/swipe gap is a tap, not a dropped gesture.
 adb shell input swipe "$X" "$Y" "$((X + SHORT_PX))" "$Y" 160
 for _ in $(seq 1 30); do
-  CONTACT_LOG="$(adb logcat -d -s CiPointContact:I)"
-  [[ "$(grep -c no-link <<< "$CONTACT_LOG")" == 2 ]] && break
+  GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
+  [[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 2 ]] && break
   sleep 1
 done
-[[ "$(grep -c no-link <<< "$CONTACT_LOG")" == 2 ]] || {
-  echo "Short move was dropped instead of contacting"
-  printf '%s\n' "$CONTACT_LOG"
+[[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 2 ]] || {
+  echo "Short move was dropped instead of registering as a tap"
+  printf '%s\n' "$GESTURE_LOG"
   exit 1
 }
 echo "CI_POINT_GESTURE_DEAD_ZONE=PASS"
+
+adb shell input tap "$X" "$Y"
+sleep 0.2
+adb shell input tap "$X" "$Y"
+sleep 1
+adb shell input tap "$X" "$Y"
+sleep 0.2
+adb shell input tap "$X" "$Y"
+sleep 0.2
+adb shell input tap "$X" "$Y"
+sleep 1
 
 adb shell input swipe "$X" "$Y" "$((X - SWIPE_PX))" "$Y" 180
 adb shell input swipe "$X" "$Y" "$X" "$((Y - SWIPE_PX))" 180
@@ -100,22 +110,26 @@ adb shell input motionevent UP 8 "$Y"
 GESTURE_LOG=""
 for _ in $(seq 1 20); do
   GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
-  if [[ "$GESTURE_LOG" == *"swipe left context_newer"* \
-     && "$GESTURE_LOG" == *"swipe up voice_activate"* \
-     && "$GESTURE_LOG" == *"swipe down materialize_context"* \
-     && "$GESTURE_LOG" == *"swipe right context_older"* \
-     && "$GESTURE_LOG" == *"hold"* \
+  if [[ "$GESTURE_LOG" == *"swipe left context_parts"* \
+     && "$GESTURE_LOG" == *"swipe up context_established"* \
+     && "$GESTURE_LOG" == *"swipe down context_potential"* \
+     && "$GESTURE_LOG" == *"swipe right context_next"* \
+     && "$GESTURE_LOG" == *"hold conversation"* \
+     && "$GESTURE_LOG" == *"tap clock"* \
+     && "$GESTURE_LOG" == *"tap cimeika"* \
      && "$GESTURE_LOG" == *"drag left"* ]]; then
     break
   fi
   sleep 1
 done
 for expected in \
-  "swipe left context_newer" \
-  "swipe up voice_activate" \
-  "swipe down materialize_context" \
-  "swipe right context_older" \
-  "hold" \
+  "swipe left context_parts" \
+  "swipe up context_established" \
+  "swipe down context_potential" \
+  "swipe right context_next" \
+  "hold conversation" \
+  "tap clock" \
+  "tap cimeika" \
   "drag left"
 do
   if [[ "$GESTURE_LOG" != *"$expected"* ]]; then

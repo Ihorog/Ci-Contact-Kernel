@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.speech.SpeechRecognizer;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -44,7 +45,7 @@ public final class CiOverlayService extends Service {
     private static final String PREF_STATE = "state";
     private static final String PREF_DOCK_SIDE = "dock_side";
     private static final long LONG_PRESS_MS = 420L;
-    private static final long DOUBLE_TAP_MS = 360L;
+    private static final long TAP_COMMIT_MS = 480L;
     private static final int HIDDEN_VISIBLE_DP = 12;
 
     private WindowManager windowManager;
@@ -106,32 +107,21 @@ public final class CiOverlayService extends Service {
         });
     }
 
-    private void clickContext(CiContextCard target) {
-        if (clickInFlight == contextGeneration) return;
-        String ready = webRegistry.webId("ready");
-        if (!ready.isEmpty()) { presentWebReturn(ready); return; }
-        String pending = webRegistry.webId("pending");
-        if (!pending.isEmpty()) { openWeb(pending); return; }
-        clearWatchHalo();
-        if (target != null && ciPhase != CiPhase.CONFIRM) {
-            if (target != activeTarget()) return;
-            handleContextCardTap(target);
+    private void clickContext() {
+        if (CiGestureRouter.authorizes(1, verifiedLinked())) {
+            android.util.Log.i("CiPointGesture", "tap authorize");
             return;
         }
-        vibrate();
-        if (ciPhase == CiPhase.CONFIRM) {
-            String boundId = lastRuntimeBinding == null ? "" : lastRuntimeBinding.optString("local_operation_id");
-            String boundState = lastRuntimeBinding == null ? "" : lastRuntimeBinding.optString("state");
-            if (CiOverlayPhase.approvalMatches(confirmOperationId, boundId, boundState)
-                    && CiOwnerSession.enabled()) {
-                resumeOwnerPoint(confirmOperationId, true);
-                return;
-            }
-            clickMessage("Операція очікує підтвердження");
-            return;
-        }
-        clearContextHalo();
-        beginLiveContact("");
+        android.util.Log.i("CiPointGesture", "tap none");
+    }
+
+    /** A local context card is a choice, not a verified linked action. */
+    private boolean verifiedLinked() {
+        if (lastRuntimeBinding == null || !lastRuntimeBinding.optBoolean("verified", false)) return false;
+        if (!"COMPLETED".equalsIgnoreCase(lastRuntimeBinding.optString("state", ""))) return false;
+        String id = lastRuntimeBinding.optString("local_operation_id", "");
+        if (id.isEmpty() || activeTarget() != null) return false;
+        return true;
     }
 
     private void projectClick(org.json.JSONObject payload) {
@@ -188,8 +178,8 @@ public final class CiOverlayService extends Service {
     private boolean dragging;
     private boolean longPressTriggered;
     private boolean clockVisible = true;
-    private long lastTapUpTime;
-    private Runnable pendingSingleTap;
+    private int tapCount;
+    private Runnable pendingTapCommit;
     private Runnable pendingLongPress;
     private float gestureCenterX;
     private float gestureCenterY;
@@ -287,7 +277,7 @@ public final class CiOverlayService extends Service {
     public void onDestroy() {
         cancelLongPress();
         cancelPassiveBreath();
-        if (pendingSingleTap != null && handler != null) handler.removeCallbacks(pendingSingleTap);
+        cancelPendingTapActivation();
         if (voiceController != null) voiceController.close();
         voiceController = null;
         invalidateContextRequests();
@@ -389,7 +379,7 @@ public final class CiOverlayService extends Service {
                 lastGestureAngle = Math.atan2(event.getRawY() - gestureCenterY, event.getRawX() - gestureCenterX);
                 accumulatedGestureAngle = 0d;
                 gestureAngleSamples = 0;
-                pendingLongPress = this::toggleClock;
+                pendingLongPress = () -> longPressTriggered = true;
                 handler.postDelayed(pendingLongPress, LONG_PRESS_MS);
                 return true;
 
@@ -446,9 +436,12 @@ public final class CiOverlayService extends Service {
                         circular,
                         accumulatedGestureAngle > 0d);
         longPressTriggered = false;
-        if (gestureRouter != null && !gestureRouter.dispatchesContact(decision)) {
-            if ("drag".equals(decision.kind)) finishMove();
-            else android.util.Log.i("CiPointGesture", "hold");
+        if ("drag".equals(decision.kind)) {
+            finishMove();
+            return;
+        }
+        if ("hold".equals(decision.kind)) {
+            startConversation();
             return;
         }
         if ("circular".equals(decision.kind)) {
@@ -537,52 +530,75 @@ public final class CiOverlayService extends Service {
     }
 
     private void cancelPendingTapActivation() {
-        if (pendingSingleTap != null && handler != null) {
-            handler.removeCallbacks(pendingSingleTap);
+        if (pendingTapCommit != null && handler != null) {
+            handler.removeCallbacks(pendingTapCommit);
         }
-        pendingSingleTap = null;
-        lastTapUpTime = 0L;
+        pendingTapCommit = null;
+        tapCount = 0;
     }
 
     private void handleTap() {
-        long now = System.currentTimeMillis();
-        if (lastTapUpTime > 0 && now - lastTapUpTime <= DOUBLE_TAP_MS) {
-            lastTapUpTime = 0;
-            if (pendingSingleTap != null) handler.removeCallbacks(pendingSingleTap);
-            pendingSingleTap = null;
-            resetToZeroState();
+        tapCount++;
+        if (pendingTapCommit != null && handler != null) handler.removeCallbacks(pendingTapCommit);
+        pendingTapCommit = () -> {
+            int count = tapCount;
+            tapCount = 0;
+            pendingTapCommit = null;
+            commitTaps(count);
+        };
+        handler.postDelayed(pendingTapCommit, TAP_COMMIT_MS);
+    }
+
+    private void commitTaps(int count) {
+        if (count >= 3) {
+            openCimeika();
             return;
         }
-        lastTapUpTime = now;
-        final CiContextCard selected = activeTarget();
-        final org.json.JSONObject updateAtTap = pendingUpdate;
-        pendingSingleTap = () -> {
-            lastTapUpTime = 0;
-            pendingSingleTap = null;
-            if (overlayState == OverlayState.HIDDEN) {
-                revealFromHidden(false);
-                return;
-            }
-            if (overlayState == OverlayState.DOCKED) {
-                undock(false, () -> clickContext(selected));
-                return;
-            }
-            if (voiceController != null && voiceController.isConversationActive()) {
-                stopVoiceContact();
-            }
-            android.util.Log.i("CiPointGesture", "tap");
-            if (overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE
-                    && selected == null && pendingUpdate != null && pendingUpdate == updateAtTap
-                    && updateManager != null && updateManager.hasReadyUpdate()) {
-                vibrate();
-                boolean installerPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-                        || getPackageManager().canRequestPackageInstalls();
-                if (updateManager.installReady() && installerPermission) pendingUpdate = null;
-                return;
-            }
-            clickContext(selected);
-        };
-        handler.postDelayed(pendingSingleTap, DOUBLE_TAP_MS);
+        if (count == 2) {
+            toggleClock();
+            android.util.Log.i("CiPointGesture", "tap clock");
+            return;
+        }
+        if (overlayState == OverlayState.HIDDEN) {
+            android.util.Log.i("CiPointGesture", "tap none");
+            revealFromHidden(false);
+            return;
+        }
+        if (overlayState == OverlayState.DOCKED) {
+            android.util.Log.i("CiPointGesture", "tap none");
+            undock(false);
+            return;
+        }
+        if (pendingUpdate != null && updateManager != null && updateManager.hasReadyUpdate()
+                && !verifiedLinked()) {
+            android.util.Log.i("CiPointGesture", "tap update");
+            updateManager.installReady();
+            return;
+        }
+        clickContext();
+    }
+
+    private void openCimeika() {
+        android.util.Log.i("CiPointGesture", "tap cimeika");
+        try {
+            Intent space = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(BuildConfig.CI_WEB_ORIGIN));
+            space.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(space);
+        } catch (Exception exc) {
+            showNoLink();
+        }
+    }
+
+    private void startConversation() {
+        android.util.Log.i("CiPointGesture", "hold conversation");
+        cancelPendingTapActivation();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                || !SpeechRecognizer.isRecognitionAvailable(this)
+                || voiceController == null) {
+            showNoLink();
+            return;
+        }
+        voiceController.toggle();
     }
 
     private void handleUpdateReady(org.json.JSONObject update) {
@@ -869,61 +885,24 @@ public final class CiOverlayService extends Service {
         setState(OverlayState.PULSE);
         animateSwipeLogo(direction, returnState);
 
-        if (command == CiGestureRouter.Command.MATERIALIZE_CONTEXT) {
-            stopVoiceContact();
-            invalidateContextRequests();
-            clearContextHalo();
-            clearResultProjection();
-            DisplayMetrics metrics = new DisplayMetrics();
-            windowManager.getDefaultDisplay().getRealMetrics(metrics);
-            if (swipeVisuals != null && pointParams != null) {
-                swipeVisuals.showContext(
-                        pointParams.x, pointParams.y, pointSize,
-                        metrics.widthPixels, metrics.heightPixels,
-                        () -> {
-                            if (gestureGeneration == interactionGeneration
-                                    && overlayState != OverlayState.HIDDEN) {
-                                requestContext("materialize_context", "down");
-                            }
+        if (command == CiGestureRouter.Command.RESERVED || CiGestureRouter.swipeAuthorizes(command)) return;
+        stopVoiceContact();
+        String gesture = CiGestureRouter.contextGesture(command);
+        DisplayMetrics metrics = new DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        if (swipeVisuals != null && pointParams != null) {
+            swipeVisuals.showContext(
+                    pointParams.x, pointParams.y, pointSize,
+                    metrics.widthPixels, metrics.heightPixels,
+                    () -> {
+                        if (gestureGeneration == interactionGeneration
+                                && overlayState != OverlayState.HIDDEN) {
+                            requestContext(gesture, direction);
                         }
-                );
-            } else {
-                requestContext("materialize_context", "down");
-            }
-            return;
-        }
-
-        if (command == CiGestureRouter.Command.ACTIVATE_ACTION) {
-            stopVoiceContact();
-            invalidateContextRequests();
-            clearContextHalo();
-            clearResultProjection();
-            DisplayMetrics metrics = new DisplayMetrics();
-            windowManager.getDefaultDisplay().getRealMetrics(metrics);
-            if (swipeVisuals != null && pointParams != null) {
-                swipeVisuals.showAction(
-                        pointParams.x, pointParams.y, pointSize,
-                        metrics.widthPixels, metrics.heightPixels,
-                        () -> {
-                            if (gestureGeneration == interactionGeneration
-                                    && overlayState != OverlayState.HIDDEN) {
-                                activateVoiceFromSwipe();
-                            }
-                        }
-                );
-            } else {
-                activateVoiceFromSwipe();
-            }
-            return;
-        }
-
-        if (command != CiGestureRouter.Command.RESERVED) stopVoiceContact();
-        if (command == CiGestureRouter.Command.DISMISS_CONTEXT) {
-            dismissContextHalo(direction);
-        } else if (command == CiGestureRouter.Command.BROWSE_NEWER) {
-            requestContext("context_newer", "left");
-        } else if (command == CiGestureRouter.Command.BROWSE_OLDER) {
-            requestContext("context_older", "right");
+                    }
+            );
+        } else {
+            requestContext(gesture, direction);
         }
     }
 
@@ -1026,20 +1005,6 @@ public final class CiOverlayService extends Service {
                 .withEndAction(this::hideCi).start();
     }
 
-    private void activateVoiceFromSwipe() {
-        if (ciLogo != null) {
-            ciLogo.animate().cancel();
-            ciLogo.setTranslationX(0f);
-            ciLogo.setTranslationY(0f);
-            ciLogo.setRotationX(0f);
-            ciLogo.setRotationY(0f);
-            ciLogo.setScaleX(1f);
-            ciLogo.setScaleY(1f);
-            ciLogo.setTranslationZ(dp(8));
-        }
-        performCiClick();
-    }
-
     private void performCiClick() {
         vibrate();
         invalidateContextRequests();
@@ -1071,18 +1036,15 @@ public final class CiOverlayService extends Service {
     }
 
     private String semanticForSwipeCommand(CiGestureRouter.Command command, String direction) {
-        if (command == CiGestureRouter.Command.MATERIALIZE_CONTEXT) return "materialize_context";
-        if (command == CiGestureRouter.Command.ACTIVATE_ACTION) return "voice_activate";
-        if (command == CiGestureRouter.Command.DISMISS_CONTEXT) return "reset_context";
-        if (command == CiGestureRouter.Command.BROWSE_NEWER) return "context_newer";
-        if (command == CiGestureRouter.Command.BROWSE_OLDER) return "context_older";
-        return defaultSemanticForDirection(direction);
+        if (command == null || command == CiGestureRouter.Command.RESERVED) {
+            return defaultSemanticForDirection(direction);
+        }
+        return CiGestureRouter.contextGesture(command);
     }
 
     private String defaultSemanticForDirection(String direction) {
-        return "up".equals(direction) ? "voice_activate"
-                : ("down".equals(direction) ? "materialize_context"
-                : ("left".equals(direction) ? "context_newer" : "context_older"));
+        return CiGestureRouter.contextGesture(
+                new CiGestureRouter().routeOverlaySwipe(direction, false));
     }
 
     private void emitGesture(float dx, float dy, long duration, String direction) {
@@ -1207,58 +1169,20 @@ public final class CiOverlayService extends Service {
     }
 
     private void handleContextCardTap(CiContextCard card) {
-        if (contextProvider == null || card == null || clickInFlight == contextGeneration) return;
-        lastRuntimeBinding = null;
-        confirmOperationId = "";
-        if (ciPhase == CiPhase.CONFIRM) ciPhase = CiPhase.CONTEXT;
-        final long runtimeGeneration = ++runtimePresentationGeneration;
-        vibrate();
-        final long generation = ++contextGeneration;
-        clearContextHalo();
-        setState(OverlayState.PULSE);
-        ciPhase = CiPhase.CONTEXT;
-        clearResultProjection();
-        clickInFlight = generation;
-        contextProvider.execute(card, currentContextState(), new CiContextProvider.Callback() {
-            @Override public void onSuccess(org.json.JSONObject payload) {
-                if (generation != contextGeneration) return;
-                clickInFlight = -1;
-                handleContextActionPayload(payload, generation);
-            }
-            @Override public void onError(String error) {
-                if (generation != contextGeneration) return;
-                clickInFlight = -1;
-                handleVoiceError(error);
-            }
-            @Override public void onRuntimeState(org.json.JSONObject binding) {
-                if (runtimeGeneration != runtimePresentationGeneration) return;
-                clickInFlight = -1;
-                handleRuntimeBinding(binding);
-            }
-        });
+        if (card == null) return;
+        android.util.Log.i("CiPointGesture", "context-select");
     }
 
     private void handleContextCardSwipe(CiContextCard card, String direction) {
         CiGestureRouter.Command command = gestureRouter != null
                 ? gestureRouter.routeCardSwipe(direction)
                 : CiGestureRouter.Command.RESERVED;
-        if (command == CiGestureRouter.Command.DISMISS_CONTEXT) {
-            dismissContextHalo("card_right");
-            return;
-        }
-        if (command == CiGestureRouter.Command.BROWSE_NEWER) {
-            requestContext("context_newer", "up");
-            return;
-        }
-        if (command == CiGestureRouter.Command.BROWSE_OLDER) {
-            requestContext("context_older", "down");
-            return;
-        }
-        if (command != CiGestureRouter.Command.BRANCH_CONTEXT) return;
+        if (command == CiGestureRouter.Command.RESERVED || CiGestureRouter.swipeAuthorizes(command)) return;
         org.json.JSONObject state = currentContextState();
-        try { state.put("parent_card", card != null ? card.toJson() : new org.json.JSONObject()); }
-        catch (Exception ignored) { }
-        requestContext("card_branch", "left", state);
+        try {
+            if (card != null) state.put("parent_card", card.toJson());
+        } catch (Exception ignored) { }
+        requestContext(CiGestureRouter.contextGesture(command), direction, state);
     }
 
     private void openWeb(String id) {
@@ -1722,8 +1646,7 @@ public final class CiOverlayService extends Service {
         if (prefs != null) prefs.edit().putBoolean(PREF_HIDDEN, true).apply();
         cancelLongPress();
         cancelPassiveBreath();
-        if (pendingSingleTap != null && handler != null) handler.removeCallbacks(pendingSingleTap);
-        pendingSingleTap = null;
+        cancelPendingTapActivation();
         DisplayMetrics metrics = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
         if (!"left".equals(dockSide) && !"right".equals(dockSide)) {

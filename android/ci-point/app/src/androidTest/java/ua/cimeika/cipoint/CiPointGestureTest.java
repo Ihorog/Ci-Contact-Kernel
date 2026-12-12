@@ -29,12 +29,22 @@ public final class CiPointGestureTest {
 
         CiGestureRouter.Decision hold = router.classify(0f, 0f, 0f, SWIPE_MIN, true, false, false, false);
         assertEquals("hold", hold.kind);
-        assertFalse(router.dispatchesContact(hold));
+        assertTrue(router.dispatchesContact(hold));
 
         CiGestureRouter.Decision drag = router.classify(40f, 10f, 42f, SWIPE_MIN, true, true, false, false);
         assertEquals("drag", drag.kind);
         assertFalse(router.dispatchesContact(drag));
-        assertTrue(router.dispatchesContact(right));
+        assertFalse(CiGestureRouter.swipeAuthorizes(router.routeOverlaySwipe(right.direction, false)));
+    }
+
+    @Test public void tapsFollowTheAcceptedCanon() {
+        assertEquals("authorize", CiGestureRouter.tapMeaning(1));
+        assertEquals("clock", CiGestureRouter.tapMeaning(2));
+        assertEquals("cimeika", CiGestureRouter.tapMeaning(3));
+        assertTrue(CiGestureRouter.authorizes(1, true));
+        assertFalse(CiGestureRouter.authorizes(1, false));
+        assertFalse(CiGestureRouter.authorizes(2, true));
+        assertFalse(CiGestureRouter.authorizes(3, true));
     }
 
     @Test public void slowSwipeIsNotDroppedBetweenTapAndSwipe() {
@@ -43,12 +53,19 @@ public final class CiPointGestureTest {
         assertEquals("left", slow.direction);
     }
 
-    @Test public void overlaySwipeRoutesStayPutIncludingRight() {
-        assertEquals(CiGestureRouter.Command.BROWSE_NEWER, router.routeOverlaySwipe("left", false));
-        assertEquals(CiGestureRouter.Command.ACTIVATE_ACTION, router.routeOverlaySwipe("up", false));
-        assertEquals(CiGestureRouter.Command.MATERIALIZE_CONTEXT, router.routeOverlaySwipe("down", true));
-        assertEquals(CiGestureRouter.Command.BROWSE_OLDER, router.routeOverlaySwipe("right", false));
-        assertEquals(CiGestureRouter.Command.BROWSE_OLDER, router.routeOverlaySwipe("right", true));
+    @Test public void swipesOpenContextAndNeverAuthorize() {
+        assertEquals(CiGestureRouter.Command.CONTEXT_PARTS, router.routeOverlaySwipe("left", false));
+        assertEquals(CiGestureRouter.Command.CONTEXT_ESTABLISHED, router.routeOverlaySwipe("up", true));
+        assertEquals(CiGestureRouter.Command.CONTEXT_POTENTIAL, router.routeOverlaySwipe("down", false));
+        assertEquals(CiGestureRouter.Command.CONTEXT_NEXT, router.routeOverlaySwipe("right", true));
+        assertEquals("context_parts", CiGestureRouter.contextGesture(CiGestureRouter.Command.CONTEXT_PARTS));
+        assertEquals("context_next", CiGestureRouter.contextGesture(CiGestureRouter.Command.CONTEXT_NEXT));
+        assertEquals("context_established", CiGestureRouter.contextGesture(CiGestureRouter.Command.CONTEXT_ESTABLISHED));
+        assertEquals("context_potential", CiGestureRouter.contextGesture(CiGestureRouter.Command.CONTEXT_POTENTIAL));
+        for (CiGestureRouter.Command command : CiGestureRouter.Command.values()) {
+            assertFalse(CiGestureRouter.swipeAuthorizes(command));
+        }
+        assertEquals(router.routeOverlaySwipe("left", false), router.routeCardSwipe("left"));
     }
 
     @Test public void dragDocksOnlyAtTheScreenEdge() {

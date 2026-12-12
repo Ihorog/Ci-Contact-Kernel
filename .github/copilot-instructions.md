@@ -57,8 +57,7 @@ Non-negotiable rules:
 
 Ci Point UX:
 Passive -> Context -> Confirm -> Result
-Left swipe remains compatible with materialize_context.
-Right swipe remains compatible with activate_action.
+One tap authorizes only the selected verified action. Two taps show or hide the clock. Three taps open the Cimeika web space. Hold starts a conversation with Ci. Swipes open context only and never authorize: left parts and dependencies, right development and next steps, up what is established, down potential and preconditions.
 Do not turn Ci Point into a permanent launcher menu.
 
 Preferred specialist: ci-runtime.

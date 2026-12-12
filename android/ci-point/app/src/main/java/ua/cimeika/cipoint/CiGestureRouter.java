@@ -1,16 +1,20 @@
 package ua.cimeika.cipoint;
 
+/**
+ * Owner-accepted Ci Point gesture canon (manifest amendment 1.7, CI-DEP-009/010).
+ * One tap authorizes only a verified linked action. Two taps show or hide the
+ * clock. Three taps open the Cimeika web space. Hold starts a conversation.
+ * Swipes open context and never authorize. Drag still docks the point.
+ */
 final class CiGestureRouter {
     static final int SWIPE_MIN_DP = 24;
     static final int DRAG_SLOP_DP = 18;
 
     enum Command {
-        MATERIALIZE_CONTEXT,
-        ACTIVATE_ACTION,
-        DISMISS_CONTEXT,
-        BROWSE_NEWER,
-        BROWSE_OLDER,
-        BRANCH_CONTEXT,
+        CONTEXT_PARTS,
+        CONTEXT_NEXT,
+        CONTEXT_ESTABLISHED,
+        CONTEXT_POTENTIAL,
         RESERVED
     }
 
@@ -29,9 +33,9 @@ final class CiGestureRouter {
     }
 
     /**
-     * One distance threshold separates a tap from a swipe. A hold that stays
-     * put only toggles the clock; movement after that hold is a drag.
-     * Duration is not a second gate, so a slow swipe is not dropped.
+     * One distance threshold separates a tap from a swipe. A stationary hold
+     * starts a conversation; movement after that hold drags. Duration is not
+     * a second gate, so a slow swipe is not dropped.
      */
     Decision classify(
             float dx,
@@ -54,11 +58,24 @@ final class CiGestureRouter {
         return new Decision("tap", "");
     }
 
+    static String tapMeaning(int count) {
+        if (count == 1) return "authorize";
+        if (count == 2) return "clock";
+        if (count >= 3) return "cimeika";
+        return "none";
+    }
+
+    /** Choosing or opening context locally is not authorization. */
+    static boolean authorizes(int tapCount, boolean verifiedLinked) {
+        return tapCount == 1 && verifiedLinked;
+    }
+
+    static boolean swipeAuthorizes(Command command) {
+        return false;
+    }
+
     boolean dispatchesContact(Decision decision) {
-        return decision != null
-                && ("tap".equals(decision.kind)
-                || "swipe".equals(decision.kind)
-                || "circular".equals(decision.kind));
+        return decision != null && "hold".equals(decision.kind);
     }
 
     static String dockSide(int x, int width, int pointSize, int edgeInset, int trigger) {
@@ -68,18 +85,22 @@ final class CiGestureRouter {
     }
 
     Command routeOverlaySwipe(String direction, boolean haloVisible) {
-        if ("up".equals(direction)) return Command.ACTIVATE_ACTION;
-        if ("down".equals(direction)) return Command.MATERIALIZE_CONTEXT;
-        if ("left".equals(direction)) return Command.BROWSE_NEWER;
-        if ("right".equals(direction)) return Command.BROWSE_OLDER;
+        if ("left".equals(direction)) return Command.CONTEXT_PARTS;
+        if ("right".equals(direction)) return Command.CONTEXT_NEXT;
+        if ("up".equals(direction)) return Command.CONTEXT_ESTABLISHED;
+        if ("down".equals(direction)) return Command.CONTEXT_POTENTIAL;
         return Command.RESERVED;
     }
 
+    static String contextGesture(Command command) {
+        if (command == Command.CONTEXT_PARTS) return "context_parts";
+        if (command == Command.CONTEXT_NEXT) return "context_next";
+        if (command == Command.CONTEXT_ESTABLISHED) return "context_established";
+        if (command == Command.CONTEXT_POTENTIAL) return "context_potential";
+        return "context";
+    }
+
     Command routeCardSwipe(String direction) {
-        if ("up".equals(direction)) return Command.BROWSE_NEWER;
-        if ("down".equals(direction)) return Command.BROWSE_OLDER;
-        if ("right".equals(direction)) return Command.DISMISS_CONTEXT;
-        if ("left".equals(direction)) return Command.BRANCH_CONTEXT;
-        return Command.RESERVED;
+        return routeOverlaySwipe(direction, true);
     }
 }

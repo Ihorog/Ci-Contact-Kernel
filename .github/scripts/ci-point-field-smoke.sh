@@ -28,12 +28,11 @@ SIZE="$(adb shell wm size | tail -1 | tr -d '\r' | awk '{print $NF}')"
 X="$(( ${SIZE%x*} * 72 / 100 ))"
 Y="$(( ${SIZE#*x} * 62 / 100 ))"
 adb shell input tap "$X" "$Y"
-python3 .github/scripts/ci-point-web-select.py Четвертий
-for _ in $(seq 1 20); do
-  LOG="$(adb logcat -d -s CiPointSynthetic:I)"
-  [[ "$LOG" == *"web-visible $ID Четвертий"* ]] && break
-  sleep 1
-done
-[[ "$(grep -Fc "web-visible $ID Четвертий" <<< "$LOG")" == 1 ]]
-echo "CI_FIELD_OFFLINE_RETURN=$ID Четвертий"
+sleep 1
+if adb shell dumpsys activity activities | grep -q CiWebActionActivity; then
+  echo "A single tap authorized a local web flow"
+  exit 1
+fi
+[[ "$(adb logcat -d -s CiPointGesture:I)" == *"tap none"* ]]
+echo "CI_FIELD_TAP_NO_AUTHORIZE=$ID"
 sha256sum "$APK"

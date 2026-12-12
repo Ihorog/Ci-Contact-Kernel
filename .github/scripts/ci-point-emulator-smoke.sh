@@ -103,6 +103,12 @@ adb shell input swipe "$X" "$Y" "$((X - SWIPE_PX))" "$Y" 180
 adb shell input swipe "$X" "$Y" "$X" "$((Y - SWIPE_PX))" 180
 adb shell input swipe "$X" "$Y" "$((X + SWIPE_PX))" "$Y" 180
 adb shell input swipe "$X" "$Y" "$X" "$Y" 800
+# Dismiss the typed conversation on emulators with no recognition service.
+sleep 1
+if [[ "$(adb logcat -d -s CiPointGesture:I)" == *"typed entry"* ]]; then
+  adb shell input keyevent KEYCODE_BACK
+  sleep 1
+fi
 adb shell input swipe "$X" "$Y" "$X" "$((Y + SWIPE_PX))" 180
 adb shell input motionevent DOWN "$X" "$Y"
 sleep 1

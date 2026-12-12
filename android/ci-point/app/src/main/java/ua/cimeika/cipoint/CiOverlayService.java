@@ -411,6 +411,7 @@ public final class CiOverlayService extends Service {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 interactionGeneration++;
+                if (inputDialog != null && inputDialog.isShowing()) inputDialog.dismiss();
                 if (pendingTapCommit != null) handler.removeCallbacks(pendingTapCommit);
                 approvalAtDown = visibleApproval() ? confirmOperationId : "";
                 updateAtDown = pendingUpdate;
@@ -697,7 +698,9 @@ public final class CiOverlayService extends Service {
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
         dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         inputDialog = dialog;
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         dialog.show();
+        android.util.Log.i("CiPointGesture", "typed entry");
     }
 
     private void handleUpdateReady(org.json.JSONObject update) {
@@ -2021,6 +2024,18 @@ public final class CiOverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         );
+        // Some window managers keep the full-screen layer above the point.
+        // Route the entire pointer sequence by its start, including a drag off the logo.
+        honeycombView.setOnTouchListener(new View.OnTouchListener() {
+            private boolean onLogo;
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    onLogo = pointParams != null && Math.abs(event.getRawX() - pointParams.x - pointSize / 2f) <= pointSize / 2f
+                            && Math.abs(event.getRawY() - pointParams.y - pointSize / 2f) <= pointSize / 2f;
+                }
+                return onLogo && onPointTouch(view, event);
+            }
+        });
         windowManager.addView(honeycombView, honeycombParams);
         raisePointAboveHoneycomb();
     }
@@ -2037,11 +2052,11 @@ public final class CiOverlayService extends Service {
         if (windowManager == null) return;
         try {
             if (activePoint != null) {
-                windowManager.removeView(activePoint);
+                windowManager.removeViewImmediate(activePoint);
                 windowManager.addView(activePoint, pointParams);
             }
             if (ciLogo != null) {
-                windowManager.removeView(ciLogo);
+                windowManager.removeViewImmediate(ciLogo);
                 windowManager.addView(ciLogo, logoParams);
             }
         } catch (Exception ignored) { }

@@ -6,6 +6,7 @@ on:
       - 'android/ci-point/**'
       - 'supabase/functions/**'
       - 'supabase/migrations/*ci_point_owner.sql'
+      - 'supabase/migrations/*ci_link_native_guard.sql'
       - '.github/scripts/ci-point-owner-contract.mjs'
       - 'tools/local-ai/**'
       - 'public/ci-point/action/**'
@@ -159,6 +160,7 @@ jobs:
           cp -r "$GITHUB_WORKSPACE/supabase/functions/." supabase/functions/
           mkdir -p supabase/migrations
           cp "$GITHUB_WORKSPACE/supabase/migrations/20261212000000_ci_point_owner.sql" supabase/migrations/
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261212000001_ci_link_native_guard.sql" supabase/migrations/
           printf '\n[functions.ci-link]\nverify_jwt = false\n' >> supabase/config.toml
           supabase start -x studio,imgproxy,realtime,logflare,vector,storage-api,supavisor
           eval "$(supabase status -o env | grep '^ANON_KEY=')"

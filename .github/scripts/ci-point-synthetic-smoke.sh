@@ -51,6 +51,12 @@ test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
 
 # Hold starts a conversation and does not authorize.
 adb shell input swipe "$X" "$Y" "$X" "$Y" 800
+# Dismiss the typed conversation on emulators with no recognition service.
+sleep 1
+if [[ "$(adb logcat -d -s CiPointGesture:I)" == *"typed entry"* ]]; then
+  adb shell input keyevent KEYCODE_BACK
+  sleep 1
+fi
 sleep 1
 [[ "$(adb logcat -d -s CiPointGesture:I)" == *"hold conversation"* ]]
 test ! -e "$CI_SYNTHETIC_DIR/receipt.json"

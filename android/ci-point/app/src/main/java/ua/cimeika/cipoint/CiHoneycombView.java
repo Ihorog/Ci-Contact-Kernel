@@ -26,6 +26,9 @@ final class CiHoneycombView extends View {
     private final RectF panel = new RectF();
     private final RectF confirm = new RectF();
     private final RectF cancel = new RectF();
+    private boolean tap;
+    private float downX;
+    private float downY;
     private final float[] downSpan = new float[1];
 
     private CiHoneycomb.Board board;
@@ -195,6 +198,15 @@ final class CiHoneycombView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            tap = true;
+            downX = event.getX();
+            downY = event.getY();
+        } else if (action == MotionEvent.ACTION_CANCEL || event.getPointerCount() > 1
+                || Math.hypot(event.getX() - downX, event.getY() - downY) >
+                android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+            tap = false;
+        }
         if (action == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 2) {
             downSpan[0] = span(event);
             return true;
@@ -206,10 +218,11 @@ final class CiHoneycombView extends View {
             }
             return true;
         }
-        if (action == MotionEvent.ACTION_UP && event.getPointerCount() == 1) {
+        if (tap && action == MotionEvent.ACTION_UP && event.getPointerCount() == 1) {
+            tap = false;
             float x = event.getX();
             float y = event.getY();
-            if (board != null && board.selected >= 0 && confirm.contains(x, y)) {
+            if (board != null && board.selected >= 0 && confirm.contains(downX, downY) && confirm.contains(x, y)) {
                 if (listener != null) listener.onConfirm();
                 return true;
             }

@@ -224,8 +224,9 @@ final class CiContextClient implements CiContextProvider {
                     try {
                         pointResult(owner, operationId, intent, "point.contact", callback);
                     } catch (Exception exc) {
-                        failNoLink(operationId);
-                        deliverError(callback, "no_live_contact");
+                        // An owner-bound dispatch may already have committed. Preserve its
+                        // original ID and binding for authoritative readback via resumePoint.
+                        deliverError(callback, "owner_operation_unavailable");
                     }
                     return;
                 }

@@ -342,10 +342,7 @@ public final class CiOverlayService extends Service {
         watchHalo = null;
         clearResultProjection();
         resultProjection = null;
-        removeOverlay(activePoint);
-        removeOverlay(ciLogo);
-        activePoint = null;
-        ciLogo = null;
+        detachCiViews();
         super.onDestroy();
     }
 
@@ -362,6 +359,9 @@ public final class CiOverlayService extends Service {
                 : (overlayState == OverlayState.DOCKED ? dockX(metrics.widthPixels) : clampX(savedX, metrics.widthPixels));
         int y = clampY(savedY, metrics.heightPixels);
 
+        // Keep the logo touch window above the board for its entire lifetime.
+        // Reattaching the point mid-gesture can cancel the next input sequence.
+        ensureHoneycomb();
         activePoint = new View(this);
         activePoint.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         activePoint.setContentDescription("Сі — активна точка");
@@ -655,6 +655,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void startConversation() {
+        fold("conversation");
         android.util.Log.i("CiPointGesture", "hold conversation");
         cancelPendingTapActivation();
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -1824,6 +1825,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void hideCi() {
+        fold("hide");
         if (pointParams == null || ciLogo == null) return;
         if (swipeVisuals != null) swipeVisuals.clear();
         stopVoiceContact();
@@ -1849,6 +1851,9 @@ public final class CiOverlayService extends Service {
 
     private void detachCiViews() {
         fold("detach");
+        removeOverlay(honeycombView);
+        honeycombView = null;
+        honeycombParams = null;
         clearWatchHalo();
         clearResultProjection();
         removeOverlay(activePoint);
@@ -1954,23 +1959,16 @@ public final class CiOverlayService extends Service {
         android.util.Log.i("CiPointFold", "unfolded");
         honeycombBoard = currentBoard(-1, false);
         ensureHoneycomb();
+        honeycombView.setVisibility(View.VISIBLE);
         placeHoneycomb();
         scheduleFoldIdle();
     }
 
     private void fold(String reason) {
-        if (honeycombView == null && folded && !"logo".equals(reason)) {
-            folded = true;
-            return;
-        }
-        boolean wasOpen = !folded || honeycombView != null;
+        boolean wasOpen = !folded;
         folded = true;
         cancelFoldIdle();
-        if (honeycombView != null && windowManager != null) {
-            try { windowManager.removeView(honeycombView); } catch (Exception ignored) { }
-        }
-        honeycombView = null;
-        honeycombParams = null;
+        if (honeycombView != null) honeycombView.setVisibility(View.GONE);
         if (wasOpen && reason != null && !"detach".equals(reason)) {
             android.util.Log.i("CiPointGesture", "logo".equals(reason) ? "tap fold" : reason + " fold");
             android.util.Log.i("CiPointFold", "folded " + reason);
@@ -2024,20 +2022,8 @@ public final class CiOverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         );
-        // Some window managers keep the full-screen layer above the point.
-        // Route the entire pointer sequence by its start, including a drag off the logo.
-        honeycombView.setOnTouchListener(new View.OnTouchListener() {
-            private boolean onLogo;
-            @Override public boolean onTouch(View view, MotionEvent event) {
-                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    onLogo = pointParams != null && Math.abs(event.getRawX() - pointParams.x - pointSize / 2f) <= pointSize / 2f
-                            && Math.abs(event.getRawY() - pointParams.y - pointSize / 2f) <= pointSize / 2f;
-                }
-                return onLogo && onPointTouch(view, event);
-            }
-        });
+        honeycombView.setVisibility(View.GONE);
         windowManager.addView(honeycombView, honeycombParams);
-        raisePointAboveHoneycomb();
     }
 
     private void placeHoneycomb() {
@@ -2046,20 +2032,6 @@ public final class CiOverlayService extends Service {
         float ay = pointParams.y + pointSize / 2f;
         honeycombView.setBoard(honeycombBoard, ax, ay);
         honeycombView.requestFocus();
-    }
-
-    private void raisePointAboveHoneycomb() {
-        if (windowManager == null) return;
-        try {
-            if (activePoint != null) {
-                windowManager.removeViewImmediate(activePoint);
-                windowManager.addView(activePoint, pointParams);
-            }
-            if (ciLogo != null) {
-                windowManager.removeViewImmediate(ciLogo);
-                windowManager.addView(ciLogo, logoParams);
-            }
-        } catch (Exception ignored) { }
     }
 
     private void rotateHoneycomb(String direction, String semantic) {

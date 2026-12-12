@@ -14,7 +14,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLEncoder;
+
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -29,11 +29,13 @@ final class CiContextClient implements CiContextProvider {
     private final ExecutorService cloudExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final CiOperationRegistry operationRegistry;
+    private final CiOwnerSession session;
     private final CiLocalContextEngine localContextEngine;
     private volatile boolean closed;
 
     CiContextClient(Context context) {
         this.context = context.getApplicationContext();
+        this.session = new CiOwnerSession(this.context);
         this.operationRegistry = new CiOperationRegistry(this.context);
         this.localContextEngine = new CiLocalContextEngine(this.operationRegistry);
     }
@@ -88,7 +90,14 @@ final class CiContextClient implements CiContextProvider {
         executor.execute(() -> {
             String operationId = "";
             try {
-                operationId = operationRegistry.begin(path, body);
+                JSONObject card = body.optJSONObject("card");
+                String intent = "";
+                if (card != null) {
+                    CiContextCard selected = CiContextCard.from(card);
+                    intent = selected.intent.isEmpty() ? selected.label : selected.intent;
+                }
+                String owner = CiOwnerSession.enabled() && !intent.isEmpty() ? session.owner() : "";
+                operationId = operationRegistry.begin(path, body, owner, intent);
                 if (!operationId.isEmpty()) body.put("operation_id", operationId);
                 if (BuildConfig.CI_SYNTHETIC_TEST && "/ci/action".equals(path)) {
                     android.util.Log.i("CiPointSynthetic", "dispatch " + operationId);
@@ -184,123 +193,54 @@ final class CiContextClient implements CiContextProvider {
     }
 
     private void syncCloud(String operationId, Callback callback) {
-        if (operationId == null || operationId.isEmpty() || closed) return;
+        if (!CiOwnerSession.enabled() || closed || operationId.isEmpty()) return;
         cloudExecutor.execute(() -> {
-            JSONObject binding = syncCloudOne(operationId);
-            if (binding == null || closed) return;
-            deliverRuntimeState(callback, binding);
-
-            JSONObject latest = binding;
-            for (int attempt = 0; attempt < 3 && shouldRefreshRuntime(latest); attempt++) {
-                try {
-                    Thread.sleep(240L * (attempt + 1));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-                JSONObject refreshed = refreshRuntimeBinding(operationId, latest);
-                if (refreshed == null) break;
-                latest = refreshed;
-                deliverRuntimeState(callback, latest);
-            }
-
-            for (String pending : operationRegistry.pendingCloudSync(8, operationId)) {
-                if (closed) return;
-                if (syncCloudOne(pending) == null) return;
+            String owner = session.owner();
+            String intent = operationRegistry.pointIntent(operationId, owner);
+            if (intent.isEmpty()) return;
+            try {
+                pointResult(owner, operationId, intent, "point.contact", callback);
+            } catch (Exception ignored) {
+                // Keep the original operation available for a user-initiated resume.
             }
         });
     }
 
-    private JSONObject syncCloudOne(String operationId) {
-        boolean ok = false;
-        boolean dispatched = false;
-        try {
-            if (operationRegistry.hasRuntimeConflict(operationId)) return null;
-            String endpoint = BuildConfig.CI_CLOUD_SIGNAL_URL;
-            if (endpoint == null || endpoint.trim().isEmpty()) return null;
-            JSONObject envelope = operationRegistry.cloudEnvelope(
-                    operationId,
-                    CiDeviceIdentity.keyId()
-            );
-            if (envelope.length() == 0) return null;
-            JSONObject signal = new JSONObject();
-            signal.put("type", "ci_operation_registry");
-            signal.put("signalId", operationId);
-            signal.put("idempotencyKey", operationId);
-            signal.put("source", "ci-point");
-            signal.put("priority", "normal");
-            signal.put("operation", envelope);
-            if (!operationRegistry.beginCloudDispatch(operationId)) return null;
-            dispatched = true;
-            JSONObject runtimeResponse = postJson(endpoint, signal, operationId);
-            JSONObject binding = operationRegistry.bindRuntime(
-                    operationId,
-                    runtimeResponse
-            );
-            if (binding.length() == 0
-                    || binding.optString("operation_id", "").isEmpty()) {
-                return null;
+    void resumePoint(String requestedId, boolean approve, Callback callback) {
+        if (closed || !CiOwnerSession.enabled()) return;
+        cloudExecutor.execute(() -> {
+            String owner = session.owner();
+            String id = requestedId.isEmpty() ? operationRegistry.latestPoint(owner) : requestedId;
+            String intent = operationRegistry.pointIntent(id, owner);
+            if (intent.isEmpty()) { deliverError(callback, "no_owner_operation"); return; }
+            try {
+                pointResult(owner, id, intent, approve ? "point.approve" : "point.read", callback);
+            } catch (CiOwnerSession.HttpError e) {
+                if (e.status == 404 && !approve
+                        && operationRegistry.runtimeBinding(id).optString("operation_id").isEmpty()) {
+                    try { pointResult(owner, id, intent, "point.contact", callback); return; }
+                    catch (Exception ignored) { }
+                }
+                deliverError(callback, "owner_operation_unavailable");
+            } catch (Exception e) {
+                deliverError(callback, "owner_operation_unavailable");
             }
-            binding.put("local_operation_id", operationId);
-            ok = true;
-            return binding;
-        } catch (Exception ignored) {
-            return null;
-        } finally {
-            if (dispatched) operationRegistry.finishCloudDispatch(operationId, ok);
-        }
+        });
     }
 
-    private JSONObject refreshRuntimeBinding(
-            String localOperationId,
-            JSONObject currentBinding) {
-        String runtimeOperationId = currentBinding == null
-                ? ""
-                : currentBinding.optString("operation_id", "");
-        if (runtimeOperationId.isEmpty()) return null;
-        String endpoint = runtimeTaskEndpoint(runtimeOperationId);
-        if (endpoint.isEmpty()) return null;
-        try {
-            JSONObject runtimeResponse = getJson(endpoint);
-            JSONObject binding = operationRegistry.bindRuntime(
-                    localOperationId,
-                    runtimeResponse
-            );
-            if (binding.length() == 0) return null;
-            binding.put("local_operation_id", localOperationId);
-            return binding;
-        } catch (Exception ignored) {
-            return null;
+    private void pointResult(String owner, String id, String intent, String mode, Callback callback) throws Exception {
+        if (operationRegistry.hasRuntimeConflict(id)) throw new IllegalStateException("operation_conflict");
+        JSONObject core = session.request(owner, mode, id, mode.equals("point.contact") ? intent : null);
+        JSONObject binding = operationRegistry.bindRuntime(id, core);
+        if (binding.optString("operation_id").isEmpty()) throw new IllegalStateException("binding_failed");
+        if (mode.equals("point.contact")) {
+            // Read back the committed row using the same owner and original ID.
+            core = session.request(owner, "point.read", id, null);
+            binding = operationRegistry.bindRuntime(id, core);
+            if (binding.optString("operation_id").isEmpty()) throw new IllegalStateException("readback_failed");
         }
-    }
-
-    private boolean shouldRefreshRuntime(JSONObject binding) {
-        if (binding == null) return false;
-        String state = binding.optString("state", "")
-                .trim()
-                .toUpperCase(java.util.Locale.ROOT);
-        return !("COMPLETED".equals(state)
-                || "FAILED".equals(state)
-                || "VERIFICATION_FAILED".equals(state)
-                || "UNKNOWN".equals(state)
-                || "WAITING_APPROVAL".equals(state)
-                || "BLOCKED".equals(state));
-    }
-
-    private String runtimeTaskEndpoint(String runtimeOperationId) {
-        try {
-            String signalEndpoint = BuildConfig.CI_CLOUD_SIGNAL_URL;
-            if (signalEndpoint == null) return "";
-            int marker = signalEndpoint.indexOf("/ci/signal");
-            if (marker < 0) return "";
-            String base = signalEndpoint.substring(0, marker);
-            return base + "/ci/task/" + URLEncoder.encode(
-                    runtimeOperationId,
-                    StandardCharsets.UTF_8.name()
-            );
-        } catch (Exception ignored) {
-            return "";
-        }
+        operationRegistry.markPointRead(id, owner, binding.getString("operation_id"));
+        deliverRuntimeState(callback, binding);
     }
 
     private void deliverSuccess(Callback callback, JSONObject payload) {

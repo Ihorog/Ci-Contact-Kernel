@@ -40,7 +40,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "ci/persistence-safety-002": false
+      "ci/persistence-safety-002": false,
+      "ci/p2-ci-point-operation-binding": false
     }
   }
 }

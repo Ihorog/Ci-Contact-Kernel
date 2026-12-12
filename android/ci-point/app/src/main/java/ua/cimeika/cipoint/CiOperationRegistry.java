@@ -17,7 +17,7 @@ import java.util.UUID;
 
 final class CiOperationRegistry extends SQLiteOpenHelper {
     private static final String DB_NAME = "ci_operation_registry.db";
-    private static final int DB_VERSION = 3;
+    private static final int DB_VERSION = 4;
     private static final String TABLE = "operation_log";
     private static final int MAX_LOCAL_JSON = 16_384;
 
@@ -34,6 +34,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         db.execSQL(
                 "CREATE TABLE " + TABLE + " (" +
                         "operation_id TEXT PRIMARY KEY," +
+                        "point_owner TEXT, point_intent TEXT," +
                         "created_at_ms INTEGER NOT NULL," +
                         "updated_at_ms INTEGER NOT NULL," +
                         "kind TEXT NOT NULL," +
@@ -85,9 +86,17 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN web_state TEXT NOT NULL DEFAULT ''");
             db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN web_json TEXT");
         }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN point_owner TEXT");
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN point_intent TEXT");
+        }
     }
 
     String begin(String path, JSONObject body) {
+        return begin(path, body, "", "");
+    }
+
+    String begin(String path, JSONObject body, String owner, String intent) {
         long now = System.currentTimeMillis();
         String id = "ci-op-" + UUID.randomUUID();
         JSONObject safeBody = body == null ? new JSONObject() : body;
@@ -96,6 +105,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
 
         ContentValues values = new ContentValues();
         values.put("operation_id", id);
+        if (!owner.isEmpty() && !intent.isEmpty()) {
+            values.put("point_owner", owner);
+            values.put("point_intent", intent);
+        }
         values.put("created_at_ms", now);
         values.put("updated_at_ms", now);
         values.put("kind", kind(path));
@@ -204,6 +217,20 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         return out;
     }
 
+    String pointIntent(String id, String owner) {
+        try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"point_intent"},
+                "operation_id=? AND point_owner=?", new String[]{id, owner}, null, null, null)) {
+            return c.moveToFirst() ? c.getString(0) : "";
+        }
+    }
+
+    String latestPoint(String owner) {
+        try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"operation_id"},
+                "point_owner=?", new String[]{owner}, null, null, "created_at_ms DESC, rowid DESC", "1")) {
+            return c.moveToFirst() ? c.getString(0) : "";
+        }
+    }
+
     boolean beginCloudDispatch(String operationId) {
         if (operationId == null || operationId.isEmpty()) return false;
         ContentValues values = new ContentValues();
@@ -272,6 +299,14 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             return new JSONObject();
         }
         return binding;
+    }
+
+    void markPointRead(String id, String owner, String runtimeId) {
+        ContentValues values = new ContentValues();
+        values.put("cloud_sync", "synced");
+        getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND point_owner=? AND runtime_operation_id=? AND cloud_sync<>'conflict'",
+                new String[]{id, owner, runtimeId});
     }
 
     boolean hasRuntimeConflict(String operationId) {

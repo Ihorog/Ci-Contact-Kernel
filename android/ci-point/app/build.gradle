@@ -9,7 +9,7 @@ def ciOperatorHealthUrl =
                 'https://mcp-http.cimeika.com.ua/operator/health'
 def ciCloudSignalUrl =
         project.findProperty('CI_CLOUD_SIGNAL_URL') ?:
-                'https://ci-link.vercel.app/ci/signal'
+                'https://ci-link.vercel.app/ci'
 
 def envOrProperty = { name ->
     def envValue = System.getenv(name)
@@ -51,6 +51,7 @@ android {
                 quoteBuildConfig(ciOperatorBaseUrl)
         buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL',
                 quoteBuildConfig(ciOperatorHealthUrl)
+        buildConfigField 'String', 'CI_AUTH_PUBLIC_KEY', '"sb_publishable_HjsI0fzgIXuY1Oqh9qgReg_UNRJAmNM"'
         buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL',
                 quoteBuildConfig(ciCloudSignalUrl)
         buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'false'

@@ -35,6 +35,9 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".CiSignInActivity" android:exported="false" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.Light" />
+
         <activity android:name=".CiWebActionActivity" android:exported="false"
             android:excludeFromRecents="true" android:taskAffinity="${applicationId}.web"
             android:theme="@android:style/Theme.Material.NoActionBar" />

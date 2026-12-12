@@ -28,6 +28,7 @@ import android.view.animation.OvershootInterpolator;
 import android.widget.ImageView;
 
 public final class CiOverlayService extends Service {
+    private static final String ACTION_OWNER_RETURN = "ua.cimeika.cipoint.OWNER_RETURN";
     static final String ACTION_WEB_RETURN = "ua.cimeika.cipoint.WEB_RETURN";
     public static final String ACTION_SHOW = "ua.cimeika.cipoint.SHOW";
     public static final String ACTION_HIDE = "ua.cimeika.cipoint.HIDE";
@@ -88,6 +89,20 @@ public final class CiOverlayService extends Service {
         showResultProjection(result);
     }
 
+    private void resumeOwnerPoint(String operation, boolean approve) {
+        if (!(contextProvider instanceof CiContextClient)) return;
+        final long generation = ++runtimePresentationGeneration;
+        ((CiContextClient) contextProvider).resumePoint(operation, approve, new CiContextProvider.Callback() {
+            @Override public void onSuccess(org.json.JSONObject payload) { }
+            @Override public void onError(String error) {
+                if (generation == runtimePresentationGeneration) clickMessage("Результат власника недоступний");
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (generation == runtimePresentationGeneration) handleRuntimeBinding(binding);
+            }
+        });
+    }
+
     private void clickContext(CiContextCard target) {
         if (clickInFlight == contextGeneration) return;
         String ready = webRegistry.webId("ready");
@@ -102,6 +117,11 @@ public final class CiOverlayService extends Service {
         }
         vibrate();
         if (ciPhase == CiPhase.CONFIRM) {
+            if (lastRuntimeBinding != null && "WAITING_APPROVAL".equals(lastRuntimeBinding.optString("state"))
+                    && CiOwnerSession.enabled()) {
+                resumeOwnerPoint(lastRuntimeBinding.optString("local_operation_id"), true);
+                return;
+            }
             if (lastDisplayableResult != null && lastDisplayableResult.optBoolean("requires_confirmation")) {
                 showResultProjection(lastDisplayableResult);
             } else {
@@ -247,6 +267,12 @@ public final class CiOverlayService extends Service {
         }
         if (activePoint == null && Settings.canDrawOverlays(this)) {
             attachCi();
+        }
+        if (ACTION_OWNER_RETURN.equals(action)) {
+            if (overlayState == OverlayState.HIDDEN) revealFromHidden(false);
+            if (overlayState == OverlayState.DOCKED) setState(OverlayState.CONTEXT);
+            resumeOwnerPoint("", false);
+            return START_STICKY;
         }
         String ready = webRegistry.webId("ready");
         if (!ready.isEmpty() && (!ACTION_WEB_RETURN.equals(action)
@@ -1242,6 +1268,7 @@ public final class CiOverlayService extends Service {
         sendBroadcast(event);
 
         if ("WAITING_APPROVAL".equals(runtimeState)) {
+            clickMessage("Підтвердити цю дію? Натисніть Ci");
             ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             if (watchHalo != null && watchHalo.isVisible()) {
@@ -1265,6 +1292,8 @@ public final class CiOverlayService extends Service {
                     : null;
             result = normalizeRuntimeResult(result);
             if (result != null && isDisplayableResult(result)) {
+                try { result.put("local_operation_id", binding.optString("local_operation_id")); }
+                catch (org.json.JSONException ignored) { return; }
                 ciPhase = CiPhase.RESULT;
                 lastDisplayableResult = result;
                 showResultProjection(result);
@@ -1678,6 +1707,13 @@ public final class CiOverlayService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
+        if (CiOwnerSession.enabled()) {
+            int flags = android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            builder.addAction(new Notification.Action.Builder(null, "Вхід власника", android.app.PendingIntent.getActivity(this, 0,
+                    new Intent(this, CiSignInActivity.class), flags)).build());
+            builder.addAction(new Notification.Action.Builder(null, "Повернути результат", android.app.PendingIntent.getService(this, 1,
+                    new Intent(this, CiOverlayService.class).setAction(ACTION_OWNER_RETURN), flags)).build());
+        }
         return builder
                 .setContentTitle("Сі")
                 .setContentText("Активна точка працює")

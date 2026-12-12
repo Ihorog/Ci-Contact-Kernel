@@ -125,10 +125,13 @@ public final class CiOverlayService extends Service {
     private void clickContext() {
         if (visibleApproval() && confirmOperationId.equals(approvalAtDown)) {
             String operation = confirmOperationId;
-            confirmOperationId = "";
-            ciPhase = CiPhase.CONTEXT;
-            clickMessage("Перевіряю стан дії…");
-            resumeOwnerPoint(operation, true);
+            confirmChoice(lastRuntimeBinding.optString("intent"), () -> {
+                if (!visibleApproval() || !operation.equals(confirmOperationId)) return;
+                confirmOperationId = "";
+                ciPhase = CiPhase.CONTEXT;
+                clickMessage("Перевіряю стан дії…");
+                resumeOwnerPoint(operation, true);
+            });
             return;
         }
         if (folded) unfold();
@@ -316,6 +319,7 @@ public final class CiOverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        if (inputDialog != null) inputDialog.dismiss();
         cancelLongPress();
         cancelPassiveBreath();
         cancelPendingTapActivation();
@@ -628,7 +632,10 @@ public final class CiOverlayService extends Service {
                 && pendingUpdate == updateAtDown && approvalAtDown.isEmpty()
                 && ciPhase != CiPhase.CONFIRM && activeTarget() == null) {
             android.util.Log.i("CiPointGesture", "tap update");
-            updateManager.installReady();
+            org.json.JSONObject selected = pendingUpdate;
+            confirmChoice("Встановити Ci " + selected.optString("version") + "?", () -> {
+                if (pendingUpdate == selected && !visibleApproval()) updateManager.installReady();
+            });
             return;
         }
         clickContext();
@@ -652,10 +659,45 @@ public final class CiOverlayService extends Service {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                 || !SpeechRecognizer.isRecognitionAvailable(this)
                 || voiceController == null) {
-            showNoLink();
+            showTypedContact();
             return;
         }
         voiceController.toggle();
+    }
+
+    private android.app.AlertDialog inputDialog;
+
+    private void confirmChoice(String description, Runnable action) {
+        if (inputDialog != null) inputDialog.dismiss();
+        inputDialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Ci").setMessage(description)
+                .setPositiveButton("Підтвердити", (dialog, which) -> action.run())
+                .setNegativeButton("Скасувати", null).create();
+        inputDialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+        inputDialog.show();
+    }
+
+    private void showTypedContact() {
+        showInput("Ci", this::beginLiveContact);
+    }
+
+    private void showInput(String title, java.util.function.Consumer<String> accept) {
+        if (inputDialog != null) inputDialog.dismiss();
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint("Напишіть Ci");
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2048)});
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(title).setView(input)
+                .setPositiveButton("Надіслати", (d, which) -> {
+                    String text = input.getText().toString().trim();
+                    if (!text.isEmpty()) accept.accept(text);
+                }).setNegativeButton("Скасувати", null).create();
+        dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+        dialog.getWindow().setGravity(Gravity.TOP);
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+        dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        inputDialog = dialog;
+        dialog.show();
     }
 
     private void handleUpdateReady(org.json.JSONObject update) {
@@ -1238,6 +1280,53 @@ public final class CiOverlayService extends Service {
         if (contextHalo == null || !contextHalo.isVisible() || visibleApproval()) return;
         clickTarget = card;
         android.util.Log.i("CiPointGesture", "context-select");
+        final long generation = contextGeneration;
+        confirmChoice(card.intent.isEmpty() ? card.label : card.intent, () -> {
+            if (generation != contextGeneration || clickTarget != card || visibleApproval()) return;
+            continueSelection(card);
+        });
+    }
+
+    private void continueSelection(CiContextCard card) {
+        if ("reset_context".equals(card.action) && !card.requiresConfirmation) {
+            dismissContextHalo("action");
+            return;
+        }
+        // Selection can request context, never authorize an external action.
+        if (!"resolve_intent".equals(card.action) && !"restore_context".equals(card.action)
+                && !"context_newer".equals(card.action) && !"next_stage".equals(card.action)
+                && !"previous_state".equals(card.action) && !"request_web_input".equals(card.action)) return;
+        if ("request_web_input".equals(card.action)) {
+            if (card.requiresConfirmation) return;
+            final long selected = contextGeneration;
+            showInput(card.label, text -> {
+                if (selected != contextGeneration || clickTarget != card) return;
+                org.json.JSONObject state = currentContextState();
+                try { state.put("user_input", text); }
+                catch (org.json.JSONException invalid) { return; }
+                requestSelectedContext(card, state);
+            });
+            return;
+        }
+        requestSelectedContext(card, currentContextState());
+    }
+
+    private void requestSelectedContext(CiContextCard card, org.json.JSONObject state) {
+        final long generation = ++contextGeneration;
+        final long runtime = ++runtimePresentationGeneration;
+        clearContextHalo();
+        contextProvider.execute(card, state, new CiContextProvider.Callback() {
+            @Override public void onSuccess(org.json.JSONObject payload) {
+                if (runtime == runtimePresentationGeneration && CiOverlayPhase.acceptsRuntimeReadback(overlayState.name()))
+                    handleContextActionPayload(payload, generation);
+            }
+            @Override public void onError(String error) {
+                if (runtime == runtimePresentationGeneration) showNoLink();
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (runtime == runtimePresentationGeneration) handleRuntimeBinding(binding);
+            }
+        });
     }
 
     private void handleContextCardSwipe(CiContextCard card, String direction) {
@@ -1283,10 +1372,16 @@ public final class CiOverlayService extends Service {
             if (payload.optBoolean("fallback") || payload.optBoolean("offline")) {
                 ciPhase = CiPhase.CONTEXT;
                 showResultProjection(labelOfflineResult(result, false));
+                org.json.JSONArray followUp = payload.optJSONArray("next_cards");
+                if (followUp != null && followUp.length() > 0) {
+                    try { showContextHalo(new org.json.JSONObject().put("cards", followUp).put("fallback", true)); }
+                    catch (org.json.JSONException ignored) { }
+                }
                 return;
             }
             String id = payload.optString("local_operation_id");
-            if (CiWebAction.needed(result) && webRegistry.prepareWeb(id, result)) {
+            if ((BuildConfig.CI_SYNTHETIC_TEST || "field".equals(BuildConfig.BUILD_TYPE))
+                    && CiWebAction.needed(result) && webRegistry.prepareWeb(id, result)) {
                 clearContextHalo();
                 openWeb(id);
                 return;
@@ -1364,13 +1459,19 @@ public final class CiOverlayService extends Service {
         if ("WAITING_APPROVAL".equals(runtimeState)) {
             confirmOperationId = binding.optString("local_operation_id", "");
             String intent = binding.optString("intent").trim();
+            if (intent.length() > 2048) {
+                confirmOperationId = "";
+                ciPhase = CiPhase.CONTEXT;
+                clickMessage("Дія потребує короткого й однозначного опису");
+                return;
+            }
             if (intent.isEmpty()) {
                 confirmOperationId = "";
                 clickMessage("Не вдалося визначити дію");
                 return;
             }
             clearContextHalo();
-            clickMessage("Підтвердити дію «" + intent + "»? Натисніть Ci");
+            clickMessage("Натисніть Ci, щоб переглянути й підтвердити дію «" + intent + "»");
             ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             if (watchHalo != null && watchHalo.isVisible()) {
@@ -1545,7 +1646,7 @@ public final class CiOverlayService extends Service {
 
         showResultProjection(result);
         if (result.optBoolean("requires_confirmation", false)) {
-            ciPhase = CiPhase.CONFIRM;
+            ciPhase = CiPhase.CONTEXT;
             setState(OverlayState.CONTEXT);
             emitExecutionEvidence(action, "confirmation_required", "not_executed", result);
             return;
@@ -1898,11 +1999,12 @@ public final class CiOverlayService extends Service {
                 scheduleFoldIdle();
             }
             @Override public void onConfirm() {
-                if (honeycombBoard == null || honeycombBoard.selected < 0) return;
+                if (honeycombBoard == null || honeycombBoard.selected < 0 || honeycombBoard.confirmed) return;
                 honeycombBoard = CiHoneycomb.confirm(honeycombBoard);
-                android.util.Log.i("CiPointGesture", "confirm " + honeycombBoard.ring[honeycombBoard.selected].label);
-                placeHoneycomb();
-                scheduleFoldIdle();
+                CiHoneycomb.Cell selected = honeycombBoard.ring[honeycombBoard.selected];
+                android.util.Log.i("CiPointGesture", "confirm " + selected.label);
+                fold("confirm");
+                beginLiveContact(selected.domain + " · " + selected.label);
             }
             @Override public void onCancel() {
                 honeycombBoard = currentBoard(-1, false);

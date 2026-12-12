@@ -124,7 +124,7 @@ final class CiResultProjection {
         int padH = dp(14);
         int padV = dp(9);
         card.setPadding(padH, padV, padH, padV);
-        card.setMaxLines(2);
+        card.setMaxLines(text.startsWith("Натисніть Ci") ? 4 : 2);
         card.setEllipsize(android.text.TextUtils.TruncateAt.END);
 
         GradientDrawable background = new GradientDrawable();

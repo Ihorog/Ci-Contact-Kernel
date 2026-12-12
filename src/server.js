@@ -178,6 +178,15 @@ function createApp(options = {}) {
       } catch { return res.sendStatus(503); }
     }
     const idempotencyKey = req.get('Idempotency-Key') || payload.idempotencyKey || payload.signalId || null;
+    if (payload.source === 'ci-point' && payload.type === 'event' && payload.evidenceHash) {
+      if (!/^ci-op-[0-9a-f-]{36}$/.test(payload.signalId) || idempotencyKey !== payload.signalId
+          || !/^[a-f0-9]{64}$/.test(payload.evidenceHash)) return res.sendStatus(400);
+      const receipt = orchestrator.createTask({
+        signalId: payload.signalId, idempotencyKey, type: 'event', evidenceHash: payload.evidenceHash
+      }, 'ci-point-receipt', true);
+      if (receipt.payload.evidenceHash !== payload.evidenceHash) return res.sendStatus(409);
+      return res.status(202).json({ task: taskSummary(receipt) });
+    }
     const task = orchestrator.createTask({
       ...payload,
       idempotencyKey,

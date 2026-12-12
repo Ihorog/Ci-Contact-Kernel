@@ -11,6 +11,19 @@ alter table public.ci_point_operations enable row level security;
 revoke all on public.ci_point_operations from public, anon, authenticated;
 grant select, insert, update on public.ci_point_operations to service_role;
 
+-- A memory operation is complete only after the owner's record can be read back.
+create table public.ci_point_memory (
+  owner_id uuid not null,
+  operation_id text not null,
+  note text not null,
+  recorded_at timestamptz not null default now(),
+  primary key (owner_id, operation_id),
+  foreign key (owner_id, operation_id) references public.ci_point_operations on delete cascade
+);
+alter table public.ci_point_memory enable row level security;
+revoke all on public.ci_point_memory from public, anon, authenticated;
+grant select, insert on public.ci_point_memory to service_role;
+
 create function public.ci_point_transition(
   p_owner uuid, p_operation text, p_mode text, p_intent text, p_task jsonb
 ) returns jsonb language plpgsql security invoker set search_path = '' as $$
@@ -29,6 +42,23 @@ begin
   end if;
   if p_mode = 'point.contact' and op.intent is distinct from p_intent then
     return jsonb_build_object('error','operation_intent_conflict','status',409);
+  end if;
+  if p_mode = 'point.contact' and op.task->>'status' = 'RUNNING'
+     and op.task#>>'{verification,method}' = 'owner_record' then
+    insert into public.ci_point_memory(owner_id, operation_id, note)
+      values (p_owner, p_operation, op.intent) on conflict do nothing;
+    if not exists (select 1 from public.ci_point_memory
+        where owner_id = p_owner and operation_id = p_operation and note = op.intent) then
+      raise exception 'memory_readback_failed';
+    end if;
+    update public.ci_point_operations set task = task || jsonb_build_object(
+        'status','COMPLETED','verificationAttempt',1,
+        'verification',jsonb_build_object('status','verified','method','owner_record_readback'),
+        'verificationResults',jsonb_build_array(jsonb_build_object('verifierId','result_outcome',
+          'status','pass','evidence',jsonb_build_object('operationId',p_operation,'outcome','ok'))),
+        'nextSuggestedAction',null,
+        'result',jsonb_build_object('outcome','ok','message','Запис збережено.'))
+      where owner_id = p_owner and operation_id = p_operation returning * into op;
   end if;
   if p_mode = 'point.approve' and op.approved_at is null then
     if op.task->>'status' <> 'WAITING_APPROVAL' then

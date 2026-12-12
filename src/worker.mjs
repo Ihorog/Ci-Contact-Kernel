@@ -332,6 +332,18 @@ async function handleApi(request, env) {
       : pathname === "/ci/task"
         ? { ...payload, type: payload.type || "task" }
         : { ...payload, type: payload.type || "signal" };
+    if (pathname === "/ci/signal" && payload.source === "ci-point" && payload.type === "event" && payload.evidenceHash) {
+      const key = request.headers.get("Idempotency-Key") || payload.idempotencyKey;
+      if (!/^ci-op-[0-9a-f-]{36}$/.test(key) || key !== payload.signalId
+          || !/^[a-f0-9]{64}$/.test(payload.evidenceHash)) return json({ error: "invalid_receipt" }, 400);
+      const id = "receipt-" + key;
+      const existing = await loadTask(id, env);
+      if (existing && existing.payload.evidenceHash !== payload.evidenceHash) return json({ error: "conflict" }, 409);
+      const task = existing || { ...execute({ signalId: key, type: "event", source: "ci-point",
+        evidenceHash: payload.evidenceHash }, source), id, idempotencyKey: key };
+      if (!existing) await persistTask(task, env);
+      return json({ task }, 202);
+    }
     const task = execute(normalized, source);
     await persistTask(task, env);
     return json({ task }, pathname === "/ci/task" ? 201 : 202);

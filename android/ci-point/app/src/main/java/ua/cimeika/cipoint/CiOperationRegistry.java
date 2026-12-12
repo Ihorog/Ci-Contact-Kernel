@@ -224,6 +224,17 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         }
     }
 
+    List<String> unfinishedPoints(String owner) {
+        List<String> ids = new ArrayList<>();
+        try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"operation_id"},
+                "point_owner=? AND cloud_sync<>'conflict' AND (cloud_sync='pending' OR " +
+                "runtime_state IN ('RUNNING','QUEUED','PROCESSING','WAITING_APPROVAL'))",
+                new String[]{owner}, null, null, "updated_at_ms ASC, rowid ASC", "8")) {
+            while (c.moveToNext()) ids.add(c.getString(0));
+        }
+        return ids;
+    }
+
     String latestPoint(String owner) {
         try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"operation_id"},
                 "point_owner=? AND cloud_sync<>'conflict'", new String[]{owner}, null, null,
@@ -297,10 +308,16 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         int changed = db.update(
                 TABLE,
                 values,
-                "operation_id=? AND cloud_sync<>'conflict' AND (runtime_operation_id='' OR runtime_operation_id=?)",
-                new String[]{operationId, incomingId}
+                "operation_id=? AND cloud_sync<>'conflict' AND (runtime_operation_id='' OR runtime_operation_id=?)" +
+                " AND (runtime_state NOT IN ('COMPLETED','FAILED','VERIFICATION_FAILED','BLOCKED') OR runtime_state=?)" +
+                " AND (runtime_verified=0 OR ?='1')" +
+                " AND (runtime_state<>'WAITING_APPROVAL' OR ? NOT IN ('QUEUED','RUNNING','PROCESSING'))",
+                new String[]{operationId, incomingId, binding.optString("state"),
+                        binding.optBoolean("verified") ? "1" : "0", binding.optString("state")}
         );
         if (changed == 0) {
+            JSONObject saved = runtimeBinding(operationId);
+            if (incomingId.equals(saved.optString("operation_id")) && !hasRuntimeConflict(operationId)) return saved;
             ContentValues conflict = new ContentValues();
             conflict.put("cloud_sync", "conflict");
             db.update(TABLE, conflict,

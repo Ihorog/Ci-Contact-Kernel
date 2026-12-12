@@ -188,8 +188,8 @@ jobs:
             adb reverse tcp:54321 tcp:54321
             (cd android/ci-point && ./gradlew :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.pointLocalAnon=$(cat "$RUNNER_TEMP/ci-point-local-anon")")
             mkdir -p "$GITHUB_WORKSPACE/ci-point-shots"
-            for pkg in ua.cimeika.ci.click17 ua.cimeika.ci; do
-              for name in ci-folded.png ci-unfolded.png ci-swiped.png; do
+            for name in ci-folded.png ci-unfolded.png ci-swiped.png; do
+              for pkg in ua.cimeika.ci.click17 ua.cimeika.ci; do
                 adb pull "/sdcard/Android/data/$pkg/files/$name" "$GITHUB_WORKSPACE/ci-point-shots/$name" && break || true
               done
             done
@@ -233,7 +233,7 @@ jobs:
   deliver:
     # Candidate builds, main pushes, and manual dispatches never publish.
     # A GitHub release is created only for an explicit ci-point-v* tag push.
-    if: github.event_name == 'push' && github.ref == 'refs/tags/ci-point-v0.8.0' && needs.build.outputs.stable_signing == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/ci-point-v0.9.0' && needs.build.outputs.stable_signing == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:

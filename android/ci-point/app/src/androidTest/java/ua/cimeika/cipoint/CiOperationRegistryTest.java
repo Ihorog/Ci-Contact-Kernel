@@ -105,6 +105,24 @@ public class CiOperationRegistryTest {
                 .getJSONObject("task").getJSONObject("result").getString("message"));
     }
 
+    @Test public void lateReceiptCannotRegressConfirmationOrVerifiedResult() throws Exception {
+        String id = registry.begin("/ci/action", new JSONObject());
+        JSONObject core = response("task");
+        JSONObject task = core.getJSONObject("task");
+        task.put("state", "WAITING_APPROVAL");
+        JSONObject waiting = registry.bindRuntime(id, core);
+        assertTrue(CiOverlayPhase.approvalMatches(id, waiting.getString("local_operation_id"), waiting.getString("state")));
+        assertEquals("WAITING_APPROVAL", registry.bindRuntime(id, response("task")).getString("state"));
+        task.put("state", "COMPLETED").put("verification", new JSONObject().put("status", "verified"))
+                .put("result", new JSONObject().put("message", "done"));
+        registry.bindRuntime(id, core);
+        JSONObject saved = registry.bindRuntime(id, response("task"));
+        assertEquals("COMPLETED", saved.getString("state"));
+        assertTrue(saved.getBoolean("verified"));
+        assertEquals("done", CiOverlayService.normalizeRuntimeResult(saved.getJSONObject("payload")
+                .getJSONObject("task").getJSONObject("result")).getString("answer"));
+    }
+
     @Test public void runtimeMessageCanBeRenderedWithoutAlteringEvidence() throws Exception {
         JSONObject original = new JSONObject().put("outcome", "ok").put("message", "Завершено");
         JSONObject projection = CiOverlayService.normalizeRuntimeResult(original);

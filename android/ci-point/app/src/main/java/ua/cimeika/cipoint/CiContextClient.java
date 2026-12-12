@@ -27,6 +27,7 @@ final class CiContextClient implements CiContextProvider {
     private final Context context;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService cloudExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService receiptExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final CiOperationRegistry operationRegistry;
     private final CiOwnerSession session;
@@ -46,7 +47,7 @@ final class CiContextClient implements CiContextProvider {
     }
 
     private final Runnable syncReceipts = () -> {
-        if (!closed) cloudExecutor.execute(this::sendReceipts);
+        if (!closed) receiptExecutor.execute(this::sendReceipts);
     };
 
     private void scheduleReceipts(long delay) {
@@ -78,8 +79,36 @@ final class CiContextClient implements CiContextProvider {
         if (!closed) scheduleReceipts(60000);
     }
 
+    private volatile Callback currentPoint;
+    private volatile String currentPointId = "";
+
+    private final Runnable reconcile = () -> {
+        if (!closed) cloudExecutor.execute(this::refreshPoints);
+    };
+
+    private void refreshPoints() {
+        if (closed) return;
+        String owner = session.owner();
+        if (!owner.isEmpty()) {
+            for (String id : operationRegistry.unfinishedPoints(owner)) {
+                if (closed) return;
+                String intent = operationRegistry.pointIntent(id, owner);
+                try {
+                    pointResult(owner, id, intent, "point.read", null);
+                } catch (CiOwnerSession.HttpError missing) {
+                    if (missing.status != 404 || !operationRegistry.runtimeBinding(id).optString("operation_id").isEmpty()) continue;
+                    // The owner-scoped transaction deduplicates this exact pair. Never replay approval.
+                    try { pointResult(owner, id, intent, "point.contact", null); }
+                    catch (Exception unavailable) { break; }
+                } catch (Exception unavailable) { break; }
+            }
+        }
+        if (!closed) mainHandler.postDelayed(reconcile, 60000);
+    }
+
     void restorePoint(java.util.function.Consumer<JSONObject> present) {
         if (!CiOwnerSession.enabled()) return;
+        mainHandler.postDelayed(reconcile, 15000);
         cloudExecutor.execute(() -> {
             String owner = session.owner();
             if (owner.isEmpty()) return;
@@ -87,6 +116,12 @@ final class CiContextClient implements CiContextProvider {
             if (id.isEmpty()) return;
             String intent = operationRegistry.pointIntent(id, owner);
             if (intent.isEmpty()) return;
+            currentPointId = id;
+            currentPoint = new Callback() {
+                @Override public void onSuccess(JSONObject payload) { }
+                @Override public void onError(String error) { }
+                @Override public void onRuntimeState(JSONObject value) { present.accept(value); }
+            };
             try {
                 // Restart is read-only. Never resubmit consent or an uncertain action.
                 JSONObject core = session.request(owner, "point.read", id, null);
@@ -162,6 +197,15 @@ final class CiContextClient implements CiContextProvider {
                 String intent = contact ? (selected.intent.isEmpty() ? selected.label : selected.intent) : "";
                 operationId = operationRegistry.begin(path, body, owner, intent);
                 body.put("operation_id", operationId);
+                if (selected != null && "request_web_input".equals(selected.action)) {
+                    String answer = stateInput(body);
+                    if (answer.isEmpty() || selected.requiresConfirmation) {
+                        operationRegistry.finish(operationId, false, "device", new JSONObject());
+                        deliverError(callback, "input_required");
+                        return;
+                    }
+                    body.put("web_return", new JSONObject().put("operation_id", operationId).put("user_input", answer));
+                }
                 if (!owner.isEmpty()) {
                     // A signed-in contact has one execution route. Resume always uses this ID.
                     final String id = operationId;
@@ -258,6 +302,11 @@ final class CiContextClient implements CiContextProvider {
         });
     }
 
+    private String stateInput(JSONObject body) {
+        JSONObject state = body.optJSONObject("context");
+        return state == null ? "" : state.optString("user_input").trim();
+    }
+
     private String executionPlane(String endpoint) {
         if (endpoint == null) return "unknown";
         String value = endpoint.toLowerCase(java.util.Locale.ROOT);
@@ -288,13 +337,14 @@ final class CiContextClient implements CiContextProvider {
                         owner.isEmpty() ? "" : intent);
                 body.put("operation_id", operationId);
                 if (!owner.isEmpty()) {
-                    try {
-                        pointResult(owner, operationId, intent, "point.contact", callback);
-                    } catch (Exception exc) {
-                        // An owner-bound dispatch may already have committed. Preserve its
-                        // original ID and binding for authoritative readback via resumePoint.
-                        deliverError(callback, "owner_operation_unavailable");
-                    }
+                    final String id = operationId;
+                    cloudExecutor.execute(() -> {
+                        try { pointResult(owner, id, intent, "point.contact", callback); }
+                        catch (Exception unavailable) {
+                            // Preserve the owner row for readback even when dispatch was ambiguous.
+                            deliverError(callback, "owner_operation_unavailable");
+                        }
+                    });
                     return;
                 }
                 if (!text.isEmpty()) {
@@ -351,6 +401,10 @@ final class CiContextClient implements CiContextProvider {
 
     private void pointResult(String owner, String id, String intent, String mode, Callback callback) throws Exception {
         if (operationRegistry.hasRuntimeConflict(id)) throw new IllegalStateException("operation_conflict");
+        if (callback != null) {
+            currentPointId = id;
+            currentPoint = callback;
+        }
         JSONObject core = session.request(owner, mode, id, mode.equals("point.contact") ? intent : null);
         JSONObject binding = operationRegistry.bindRuntime(id, core);
         if (binding.optString("operation_id").isEmpty()) throw new IllegalStateException("binding_failed");
@@ -365,7 +419,7 @@ final class CiContextClient implements CiContextProvider {
         }
         operationRegistry.markPointRead(id, owner, binding.getString("operation_id"));
         binding.put("intent", intent);
-        deliverRuntimeState(callback, binding);
+        deliverRuntimeState(callback != null ? callback : (id.equals(currentPointId) ? currentPoint : null), binding);
     }
 
     private void deliverSuccess(Callback callback, JSONObject payload) {
@@ -609,7 +663,8 @@ final class CiContextClient implements CiContextProvider {
                 (HttpURLConnection) new URL(endpoint).openConnection();
         connection.setRequestMethod("POST");
         connection.setConnectTimeout(3500);
-        connection.setReadTimeout(50000);
+        connection.setInstanceFollowRedirects(false);
+        connection.setReadTimeout(endpoint.equals(BuildConfig.CI_CLOUD_SIGNAL_URL) ? 8000 : 50000);
         connection.setDoOutput(true);
         connection.setRequestProperty(
                 "Content-Type",
@@ -664,8 +719,11 @@ final class CiContextClient implements CiContextProvider {
     @Override
     public void close() {
         closed = true;
+        currentPoint = null;
         mainHandler.removeCallbacks(syncReceipts);
         executor.shutdownNow();
+        receiptExecutor.shutdownNow();
+        mainHandler.removeCallbacks(reconcile);
         cloudExecutor.shutdownNow();
         operationRegistry.close();
     }

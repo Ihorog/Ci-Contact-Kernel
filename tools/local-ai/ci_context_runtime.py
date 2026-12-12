@@ -296,6 +296,16 @@ def execute_context_card(payload, process_intent, finalize_result, resolver):
             "requires_confirmation": True,
             "processor": "context-card",
         }, context)
+    elif action == "request_web_input" and "web_return" in payload:
+        reply = payload["web_return"]
+        operation = payload.get("operation_id")
+        if not isinstance(reply, dict) or not operation or reply.get("operation_id") != operation:
+            raise ValueError("operation_mismatch")
+        text = reply.get("user_input")
+        if not isinstance(text, str) or not 0 < len(text.strip()) <= 2048:
+            raise ValueError("invalid_input")
+        result = process_intent(intent + "\n" + text.strip(), {**context, "operation_id": operation})
+        result["operation_id"] = operation
     elif action == "resolve_intent":
         result = process_intent(intent, context)
     else:
@@ -308,7 +318,7 @@ def execute_context_card(payload, process_intent, finalize_result, resolver):
             "processor": "context-card",
         }, context)
 
-    if action == "request_web_input" and not execution.get("requiresConfirmation") and not result.get("requires_confirmation"):
+    if action == "request_web_input" and "web_return" not in payload and not execution.get("requiresConfirmation") and not result.get("requires_confirmation"):
         result["projection"] = {"surface": "web", "input": "text", "message": "Введіть відповідь для цієї дії."}
     result["selected_card_id"] = card.get("id")
     next_context = dict(context)

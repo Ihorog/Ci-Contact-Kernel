@@ -83,6 +83,22 @@ class ContextRuntimeTest(unittest.TestCase):
             else:
                 self.assertEqual(result["projection"]["input"], "text")
 
+    def test_input_consumed_once_by_selected_operation(self):
+        calls = []
+        def resolve(text, state):
+            calls.append((text, state["operation_id"]))
+            return {"answer": "processed"}
+        payload = {"operation_id": "ci-op-1", "card": {"id": "draft",
+                   "context": {"intent": "describe"}, "routing": {"action": "request_web_input"}},
+                   "web_return": {"operation_id": "ci-op-1", "user_input": "example"}}
+        result, _ = execute_context_card(payload, resolve, None, lambda _: [])
+        self.assertEqual(result["answer"], "processed")
+        self.assertNotIn("projection", result)
+        payload["web_return"]["operation_id"] = "ci-op-2"
+        with self.assertRaises(ValueError):
+            execute_context_card(payload, resolve, None, lambda _: [])
+        self.assertEqual(calls, [("describe\nexample", "ci-op-1")])
+
     def test_action_evolves_to_next_cards(self):
         card = fallback_cards({"gesture": "tap", "context": {}})[0]
 

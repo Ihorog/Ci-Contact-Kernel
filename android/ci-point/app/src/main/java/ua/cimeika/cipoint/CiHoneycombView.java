@@ -114,7 +114,7 @@ final class CiHoneycombView extends View {
         canvas.drawText(fit(cell.label, panel.width() - dp(32)), left, top + dp(26), text);
         text.setColor(CiHoneycomb.SKY);
         text.setTextSize(dp(12));
-        String where = board.confirmed ? "Виконано · " + cell.where : cell.where;
+        String where = board.confirmed ? "Підтверджено · " + cell.where : cell.where;
         canvas.drawText(fit(where, panel.width() - dp(32)), left, top + dp(48), text);
         float buttonTop = panel.top + dp(108);
         confirm.set(left, buttonTop, left + dp(150), buttonTop + dp(40));

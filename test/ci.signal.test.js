@@ -115,3 +115,16 @@ test('native MCP allows only the supported browser origin', async () => {
   assert.equal((await call(origin, 'POST')).status, 401);
   assert.equal((await call('https://other.test', 'OPTIONS')).status, 403);
 });
+
+test('a local evidence receipt keeps one Runtime identity across servers', async () => {
+  const signalId = 'ci-op-' + crypto.randomUUID();
+  const payload = { signalId, source: 'ci-point', type: 'event', evidenceHash: 'a'.repeat(64) };
+  const send = app => request(app).post('/ci/signal').set('Idempotency-Key', signalId).send(payload);
+  const app = createApp({ memoryFilePath: tempMemory });
+  const first = await send(app).expect(202);
+  const replay = await send(createApp({ memoryFilePath: tempMemory })).expect(202);
+  assert.equal(first.body.task.id, 'receipt-' + signalId);
+  assert.equal(first.body.task.id, replay.body.task.id);
+  payload.evidenceHash = 'b'.repeat(64);
+  await send(app).expect(409);
+});

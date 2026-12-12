@@ -29,6 +29,8 @@ assert.equal(initial.signalId, id);
 assert.equal(initial.status, 'COMPLETED');
 assert.equal(initial.verification.status, 'verified');
 assert.equal(initial.result.outcome, 'ok');
+assert.equal(initial.verification.method, 'owner_record_readback');
+assert.equal(initial.verificationResults[0].evidence.operationId, id);
 for (const response of concurrent) assert.deepEqual(response.core.task, initial);
 
 const renewed = await post('/auth/v1/token?grant_type=refresh_token', { refresh_token: owner.refresh_token });

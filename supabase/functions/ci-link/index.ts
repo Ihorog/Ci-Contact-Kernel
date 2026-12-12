@@ -110,6 +110,10 @@ Deno.serve(async (req: Request) => {
   const reservedMcpPath = ["/ci-link/native/mcp", "/functions/v1/ci-link/native/mcp"].some(p => nativeUrl.pathname === p || nativeUrl.pathname.startsWith(p + "/"));
   if (reservedMcpPath && !isCanonicalMcp) return respond({error:"invalid_native_resource"}, 400);
   if (isCanonicalMcp || isNativeRequest(nativeUrl.pathname, nativeUrl.searchParams.has("native"))) {
+    // The separately provisioned challenge store is never assumed on a fresh stack.
+    if (Deno.env.get("CI_LINK_NATIVE_GUARD_ENABLED") !== "true") {
+      return respond({ error: "native_guard_not_configured", executionEnabled: false }, 503);
+    }
     if (isCanonicalMcp || nativeUrl.search === "?native=1&mcp=1" || nativeUrl.search === "?native=1&resource_metadata=1") {
       return nativeMcp(req, Deno.env.get("SUPABASE_URL") || "", Deno.env.get("SUPABASE_ANON_KEY") || "", Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "");
     }

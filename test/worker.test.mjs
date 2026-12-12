@@ -120,3 +120,16 @@ test("Cloudflare route maps two clicks to condition agreement without an externa
   assert.equal(body.outcome, "WAITING_CONDITIONS");
   assert.equal(body.coordinate, "HOME.WATER.VODYANYI");
 });
+
+test("Ci Point receipt retries reuse the original persisted task", async () => {
+  const signalId = "ci-op-" + crypto.randomUUID();
+  const env = makeEnv();
+  const send = (hash) => worker.fetch(new Request("https://example.test/ci/signal", {
+    method: "POST", headers: { "content-type": "application/json", "Idempotency-Key": signalId },
+    body: JSON.stringify({ signalId, source: "ci-point", type: "event", evidenceHash: hash.repeat(64) }),
+  }), env);
+  const first = await (await send("a")).json();
+  assert.equal(first.task.id, "receipt-" + signalId);
+  assert.deepEqual(await (await send("a")).json(), first);
+  assert.equal((await send("b")).status, 409);
+});

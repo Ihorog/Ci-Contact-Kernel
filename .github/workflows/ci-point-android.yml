@@ -16,6 +16,7 @@ on:
       - '.github/scripts/ci-point-synthetic-smoke.sh'
       - '.github/scripts/ci-point-synthetic-executor.py'
       - '.github/scripts/ci-point-field-smoke.sh'
+      - '.github/scripts/ci-point-collect-shots.sh'
       - '.github/scripts/ci-point-web-select.py'
   push:
     branches: [main]
@@ -31,6 +32,7 @@ on:
       - '.github/scripts/ci-point-synthetic-smoke.sh'
       - '.github/scripts/ci-point-synthetic-executor.py'
       - '.github/scripts/ci-point-field-smoke.sh'
+      - '.github/scripts/ci-point-collect-shots.sh'
       - '.github/scripts/ci-point-web-select.py'
   workflow_dispatch:
 
@@ -189,12 +191,7 @@ jobs:
             adb uninstall ua.cimeika.ci || true
             adb reverse tcp:54321 tcp:54321
             (cd android/ci-point && ./gradlew :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.pointLocalAnon=$(cat "$RUNNER_TEMP/ci-point-local-anon")")
-            mkdir -p "$GITHUB_WORKSPACE/ci-point-shots"
-            for name in ci-folded.png ci-unfolded.png ci-swiped.png; do
-              for pkg in ua.cimeika.ci.click17 ua.cimeika.ci; do
-                adb pull "/sdcard/Android/data/$pkg/files/$name" "$GITHUB_WORKSPACE/ci-point-shots/$name" && break || true
-              done
-            done
+            bash .github/scripts/ci-point-collect-shots.sh
 
       - name: Upload honeycomb screenshots
         if: always()

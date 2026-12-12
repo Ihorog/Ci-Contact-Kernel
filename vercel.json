@@ -27,7 +27,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "ci/persistence-safety-002": false
+      "ci/persistence-safety-002": false,
+      "ci/telegram-118-isolated": false
     }
   }
 }

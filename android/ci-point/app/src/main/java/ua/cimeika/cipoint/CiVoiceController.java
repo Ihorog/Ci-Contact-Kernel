@@ -202,7 +202,31 @@ final class CiVoiceController {
         pendingRetry = null;
     }
 
+    private android.speech.tts.TextToSpeech speaker;
+    private boolean speakerReady;
+    private String pendingSpeech;
+
+    void speakVerified(org.json.JSONObject result) {
+        if (closed || !CiContactPresentation.speakableAnswer(result)) return;
+        pendingSpeech = result.optString("answer").trim();
+        if (pendingSpeech.isEmpty()) return;
+        if (speaker == null) {
+            speaker = new android.speech.tts.TextToSpeech(context, status -> mainHandler.post(() -> {
+                if (closed || status != android.speech.tts.TextToSpeech.SUCCESS) return;
+                speakerReady = speaker.setLanguage(java.util.Locale.forLanguageTag("uk-UA")) >= 0;
+                speakPending();
+            }));
+        } else speakPending();
+    }
+
+    private void speakPending() {
+        if (speakerReady && !listening && pendingSpeech != null)
+            speaker.speak(pendingSpeech, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "ci-result");
+        pendingSpeech = null;
+    }
+
     void close() {
+        if (speaker != null) speaker.shutdown();
         closed = true;
         stopConversation();
         if (recognizer != null) {

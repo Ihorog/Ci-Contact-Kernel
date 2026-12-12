@@ -3,8 +3,21 @@ const headers={"content-type":"application/json","cache-control":"no-store","x-c
 const versions=["2025-11-25","2025-06-18","2025-03-26"];
 const reply=(status,body,extra={})=>new Response(body===null?null:JSON.stringify(body),{status,headers:{...headers,...extra}});
 export async function nativeMcp(req,url,anon,service) {
- const base=url+"/functions/v1/ci-link?native=1",origin=req.headers.get("origin");
+ const origin=req.headers.get("origin");
  if(origin && origin!=="https://grok.com")return reply(403,{error:"origin_denied"});
+ const response=req.method==="OPTIONS" && origin
+   ? reply(204,null,{"access-control-allow-methods":"GET, POST, OPTIONS",
+       "access-control-allow-headers":"Authorization, Content-Type, MCP-Protocol-Version"})
+   : await handleNativeMcp(req,url,anon,service);
+ response.headers.set("Vary","Origin");
+ if(origin) {
+   response.headers.set("Access-Control-Allow-Origin",origin);
+   response.headers.set("Access-Control-Expose-Headers","WWW-Authenticate");
+ }
+ return response;
+}
+async function handleNativeMcp(req,url,anon,service) {
+ const base=url+"/functions/v1/ci-link?native=1";
  if(!url.startsWith("https://"))return reply(503,{error:"not_configured"});
  const meta=base+"&resource_metadata=1",resource=url+"/functions/v1/ci-link/native/mcp";
  if(new URL(req.url).search==="?native=1&resource_metadata=1")

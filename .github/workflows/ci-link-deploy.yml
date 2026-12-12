@@ -8,6 +8,8 @@ on:
       - 'src/ciLink.mjs'
       - 'src/workerWithCiMcp.mjs'
       - 'src/worker.mjs'
+      - 'supabase/functions/_shared/ci-task.mjs'
+      - 'public/ci-point/action/**'
       - 'public/ci-link-openapi.yaml'
       - 'wrangler.jsonc'
       - '.github/workflows/ci-link-deploy.yml'

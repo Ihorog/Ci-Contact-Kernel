@@ -197,7 +197,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         Cursor cursor = getReadableDatabase().query(
                 TABLE,
                 new String[]{"operation_id"},
-                "cloud_sync IN ('pending','deferred')" +
+                "point_owner IS NULL AND status IN ('resolved','failed') AND cloud_sync IN ('pending','deferred')" +
                         (excludeOperationId == null || excludeOperationId.isEmpty()
                                 ? ""
                                 : " AND operation_id<>?"),
@@ -226,7 +226,9 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
 
     String latestPoint(String owner) {
         try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"operation_id"},
-                "point_owner=?", new String[]{owner}, null, null, "created_at_ms DESC, rowid DESC", "1")) {
+                "point_owner=? AND cloud_sync<>'conflict'", new String[]{owner}, null, null,
+                "CASE WHEN cloud_sync='pending' THEN 0 WHEN runtime_state='WAITING_APPROVAL' THEN 1 ELSE 2 END, " +
+                "created_at_ms DESC, rowid DESC", "1")) {
             return c.moveToFirst() ? c.getString(0) : "";
         }
     }
@@ -239,6 +241,14 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         return getWritableDatabase().update(TABLE, values,
                 "operation_id=? AND cloud_sync IN ('pending','deferred')",
                 new String[]{operationId}) == 1;
+    }
+
+    void deferReceipt(String id) {
+        ContentValues values = new ContentValues();
+        values.put("cloud_sync", "deferred");
+        values.put("updated_at_ms", System.currentTimeMillis());
+        getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND point_owner IS NULL AND cloud_sync='inflight'", new String[]{id});
     }
 
     void finishCloudDispatch(String operationId, boolean ok) {
@@ -281,7 +291,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         );
         values.put(
                 "runtime_payload_json",
-                boundedJson(runtimeResponse == null ? new JSONObject() : runtimeResponse)
+                runtimeResponse.toString()
         );
         SQLiteDatabase db = getWritableDatabase();
         int changed = db.update(
@@ -529,8 +539,8 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         getWritableDatabase().execSQL(
                 "DELETE FROM " + TABLE +
                         " WHERE web_state NOT IN ('pending','ready')" +
-                        " AND cloud_sync='synced' AND status='failed'" +
-                        " AND runtime_state IN ('FAILED','VERIFICATION_FAILED','BLOCKED')" +
+                        " AND cloud_sync='synced' AND (runtime_state IN ('FAILED','VERIFICATION_FAILED','BLOCKED','COMPLETED')" +
+                        " OR (point_owner IS NULL AND status IN ('resolved','failed') AND runtime_state='QUEUED'))" +
                         " AND operation_id IN (" +
                         "SELECT operation_id FROM " + TABLE +
                         " ORDER BY created_at_ms DESC LIMIT -1 OFFSET 512)"

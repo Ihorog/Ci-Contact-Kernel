@@ -134,7 +134,6 @@ jobs:
         working-directory: android/ci-point
 
       - name: Build and verify the standalone phone candidate
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 116
         run: |
           (cd android/ci-point && ./gradlew :app:assembleField)
           apk=android/ci-point/app/build/outputs/apk/field/app-field.apk
@@ -184,7 +183,7 @@ jobs:
           script: |
             bash .github/scripts/ci-point-emulator-smoke.sh
             bash .github/scripts/ci-point-synthetic-smoke.sh
-            if [ -f android/ci-point/app/build/outputs/apk/field/app-field.apk ]; then bash .github/scripts/ci-point-field-smoke.sh; fi
+            bash .github/scripts/ci-point-field-smoke.sh
             adb uninstall ua.cimeika.ci || true
             adb reverse tcp:54321 tcp:54321
             (cd android/ci-point && ./gradlew :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.pointLocalAnon=$(cat "$RUNNER_TEMP/ci-point-local-anon")")
@@ -220,7 +219,7 @@ jobs:
   deliver:
     # Candidate builds, main pushes, and manual dispatches never publish.
     # A GitHub release is created only for an explicit ci-point-v* tag push.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ci-point-v') && needs.build.outputs.stable_signing == 'true'
+    if: github.event_name == 'push' && github.ref == 'refs/tags/ci-point-v0.8.0' && needs.build.outputs.stable_signing == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:

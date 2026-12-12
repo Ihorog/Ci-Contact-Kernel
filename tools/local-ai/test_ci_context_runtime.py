@@ -9,6 +9,13 @@ from ci_context_runtime import (
 
 
 class ContextRuntimeTest(unittest.TestCase):
+    def test_four_context_directions_are_distinct(self):
+        for direction in ("parts", "next", "established", "potential"):
+            gesture = "context_" + direction
+            card = fallback_cards({"gesture": gesture})[0]
+            self.assertEqual(card["routing"]["capability"], gesture)
+            self.assertEqual(card["routing"]["action"], "resolve_intent")
+
     def test_fallback_materializes_three_cards(self):
         cards = fallback_cards({"gesture": "swipe_left", "context": {}})
         self.assertEqual(len(cards), 3)

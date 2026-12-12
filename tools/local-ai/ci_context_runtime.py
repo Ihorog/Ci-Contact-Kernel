@@ -131,6 +131,16 @@ def _current_intent(payload):
 
 def _navigation_cards(gesture, current):
     current = current or "Продовжити поточний контекст"
+    directions = {
+        "context_parts": ("Складові й залежності", "actual"),
+        "context_next": ("Наступні кроки", "predicted"),
+        "context_established": ("Що встановлено", "actual"),
+        "context_potential": ("Можливості й передумови", "predicted"),
+    }
+    if gesture in directions:
+        label, state = directions[gesture]
+        return [make_card(label, f"{label}: {current}", state, 0.95,
+                          capability=gesture, action="resolve_intent")]
     if gesture in {"context_newer", "next_stage"}:
         action = "next_stage" if gesture == "next_stage" else "context_newer"
         capability = "context_next_stage" if gesture == "next_stage" else "context_newer"

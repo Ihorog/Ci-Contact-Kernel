@@ -45,6 +45,11 @@ for (const request of [read, approve]) {
   await post(edge, request, 'unusable', 401);
   await post(edge, request, other.access_token, 404);
 }
+const classified = await post(edge, { ...contact, operationId: 'ci-op-' + randomUUID(),
+  point: { intent: 'What time is it?' } }, renewed.access_token);
+assert.equal(classified.core.task.status, 'BLOCKED');
+assert.equal(classified.core.task.verification.status, 'unverified');
+assert.deepEqual(classified.core.task.verificationResults, []);
 const gated = { ...contact, operationId: 'ci-op-' + randomUUID(), point: { intent: 'deploy service' } };
 const waiting = (await post(edge, gated, renewed.access_token)).core.task;
 assert.equal(waiting.status, 'WAITING_APPROVAL');

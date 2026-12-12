@@ -21,7 +21,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 final class CiOwnerSession {
-    static final String CONTACT = "https://ci-link.vercel.app/ci";
+    static final String CONTACT = "https://ci-link.vercel.app/ci/signal";
     private static final String AUTH = "https://itrapcdvlhvyahbdvpdc.supabase.co/auth/v1/token?grant_type=";
     private static final String KEY = "ci.owner.session.v1";
     private static final Object LOCK = new Object();
@@ -61,6 +61,7 @@ final class CiOwnerSession {
             c.setReadTimeout(12000);
             c.setRequestMethod("POST");
             c.setDoOutput(true);
+            if (body.has("operationId")) c.setRequestProperty("Idempotency-Key", body.getString("operationId"));
             c.setRequestProperty("Content-Type", "application/json");
             if (!apiKey.isEmpty()) c.setRequestProperty("apikey", apiKey);
             if (!token.isEmpty()) {
@@ -129,10 +130,9 @@ final class CiOwnerSession {
     }
 
     String owner() {
-        synchronized (LOCK) {
-            try { return load().optString("owner"); }
-            catch (Exception e) { return ""; }
-        }
+        // Read a single immutable encrypted snapshot without waiting on network I/O.
+        try { return load().optString("owner"); }
+        catch (Exception e) { return ""; }
     }
 
     private JSONObject refresh(JSONObject session, String owner) throws Exception {

@@ -1,53 +1,44 @@
 package ua.cimeika.cipoint;
 
-import android.app.AlarmManager;
-import android.app.PendingIntent;
-import android.content.BroadcastReceiver;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
-import android.os.SystemClock;
 
-/** Keeps the six-hour update check across process death and reboot. */
-public final class CiUpdateScheduler extends BroadcastReceiver {
-    static final String ACTION = "ua.cimeika.cipoint.UPDATE_CHECK";
-    private static final long INTERVAL_MS = 6L * 60L * 60L * 1000L;
+/** Persisted across reboot. Downloads run under a job, outside receiver deadlines. */
+public final class CiUpdateScheduler extends JobService {
+    private static final int JOB_ID = 7;
+    private CiUpdateManager running;
 
     static void schedule(Context context) {
-        if (context == null || !"ua.cimeika.ci".equals(context.getPackageName())) return;
-        AlarmManager alarms = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        if (alarms == null) return;
-        alarms.setInexactRepeating(
-                AlarmManager.ELAPSED_REALTIME,
-                SystemClock.elapsedRealtime() + INTERVAL_MS,
-                INTERVAL_MS,
-                pending(context)
-        );
-    }
-
-    @Override
-    public void onReceive(Context context, Intent intent) {
-        if (intent != null && Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
-            schedule(context);
-        }
         if (!"ua.cimeika.ci".equals(context.getPackageName())) return;
-        PendingResult pending = goAsync();
-        CiUpdateManager manager = new CiUpdateManager(context, new CiUpdateManager.Callback() {
-            @Override public void onUpdateReady(org.json.JSONObject update) { }
-            @Override public void onUpdateState(String state, org.json.JSONObject evidence) { }
-        });
-        manager.checkNow(() -> {
-            pending.finish();
-            manager.close();
-        });
+        JobScheduler scheduler = context.getSystemService(JobScheduler.class);
+        if (scheduler == null || scheduler.getPendingJob(JOB_ID) != null) return;
+        scheduler.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(context, CiUpdateScheduler.class))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPersisted(true)
+                .setPeriodic(6L * 60 * 60 * 1000)
+                .build());
     }
 
-    private static PendingIntent pending(Context context) {
-        Intent intent = new Intent(context, CiUpdateScheduler.class).setAction(ACTION);
-        return PendingIntent.getBroadcast(
-                context,
-                7,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+    @Override public boolean onStartJob(JobParameters params) {
+        if (!"ua.cimeika.ci".equals(getPackageName())) return false;
+        CiUpdateManager manager = new CiUpdateManager(this, null);
+        running = manager;
+        manager.checkNow(() -> new android.os.Handler(getMainLooper()).post(() -> {
+            if (running != manager) return;
+            running = null;
+            manager.close();
+            jobFinished(params, false);
+        }));
+        return true;
+    }
+
+    @Override public boolean onStopJob(JobParameters params) {
+        if (running != null) running.close();
+        running = null;
+        return true;
     }
 }

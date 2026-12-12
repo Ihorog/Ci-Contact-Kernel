@@ -68,6 +68,8 @@ adb shell input tap "$X" "$Y"
 sleep 1
 [[ "$(adb logcat -d -s CiPointSynthetic:I)" == *"clock-visible true"* ]]
 test ! -e "$CI_SYNTHETIC_DIR/receipt.json"
+test -s "$CI_SYNTHETIC_DIR/signal.json"
+echo "CI_SYNTHETIC_SIGNAL=PASS"
 echo "CI_SYNTHETIC_PREPARED=PASS"
 echo "CI_SYNTHETIC_HOLD_NO_DISPATCH=PASS"
 echo "CI_SYNTHETIC_TAP_NO_AUTHORIZE=PASS"

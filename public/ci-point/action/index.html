@@ -21,7 +21,7 @@ const summary = document.getElementById('summary');
 const input = document.getElementById('input');
 const done = document.getElementById('done');
 window.addEventListener('message', function receive(event) {
-  if (!event.ports[0] || window !== window.top) return;
+  if (event.source !== null || window.opener || !event.ports[0] || window !== window.top) return;
   if (event.data !== 'ci.point.connect.v1') return;
   window.removeEventListener('message', receive);
   const port = event.ports[0];

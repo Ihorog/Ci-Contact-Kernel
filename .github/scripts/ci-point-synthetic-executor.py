@@ -40,7 +40,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         web_mode = (directory / "web-mode").exists()
-        if self.path == "/ci/context":
+        if self.path == "/ci/signal":
+            key = body.get("signalId", "")
+            if not key.startswith("ci-op-") or key != self.headers.get("Idempotency-Key") or key != body.get("idempotencyKey"):
+                self.send_error(409)
+                return
+            response = {"task": {"id": "receipt-" + key, "signalId": key, "idempotencyKey": key, "status": "QUEUED"}}
+            (directory / "signal.json").write_text(json.dumps(response))
+        elif self.path == "/ci/context":
             response = {"cards": [web_card if web_mode else card]}
         elif self.path == "/ci/action" and web_mode:
             operation_id = body.get("operation_id", "")

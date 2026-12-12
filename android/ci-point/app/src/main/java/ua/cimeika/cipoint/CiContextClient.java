@@ -42,6 +42,67 @@ final class CiContextClient implements CiContextProvider {
         this.session = session;
         this.operationRegistry = registry;
         this.localContextEngine = new CiLocalContextEngine(this.operationRegistry);
+        if (CiOwnerSession.enabled() || BuildConfig.CI_SYNTHETIC_TEST) scheduleReceipts(0);
+    }
+
+    private final Runnable syncReceipts = () -> {
+        if (!closed) cloudExecutor.execute(this::sendReceipts);
+    };
+
+    private void scheduleReceipts(long delay) {
+        mainHandler.removeCallbacks(syncReceipts);
+        mainHandler.postDelayed(syncReceipts, delay);
+    }
+
+    private void sendReceipts() {
+        if (closed || BuildConfig.CI_CLOUD_SIGNAL_URL.isEmpty()) return;
+        for (String id : operationRegistry.pendingCloudSync(8, "")) {
+            if (closed || !operationRegistry.beginCloudDispatch(id)) continue;
+            try {
+                // A receipt contains no context, user text or executable request.
+                JSONObject row = operationRegistry.cloudEnvelope(id, "");
+                JSONObject signal = new JSONObject().put("signalId", id).put("idempotencyKey", id)
+                        .put("source", "ci-point").put("type", "event")
+                        .put("evidenceHash", row.getString("evidence_hash"));
+                JSONObject reply = postJson(BuildConfig.CI_CLOUD_SIGNAL_URL, signal, id);
+                JSONObject task = reply.getJSONObject("task");
+                if (!id.equals(task.getString("signalId")) || !id.equals(task.getString("idempotencyKey")))
+                    throw new IllegalStateException("receipt_mismatch");
+                JSONObject binding = operationRegistry.bindRuntime(id, reply);
+                operationRegistry.finishCloudDispatch(id, !binding.optString("operation_id").isEmpty());
+            } catch (Exception unavailable) {
+                // Only these idempotent, non-executing receipts can be retried.
+                operationRegistry.deferReceipt(id);
+            }
+        }
+        if (!closed) scheduleReceipts(60000);
+    }
+
+    void restorePoint(java.util.function.Consumer<JSONObject> present) {
+        if (!CiOwnerSession.enabled()) return;
+        cloudExecutor.execute(() -> {
+            String owner = session.owner();
+            if (owner.isEmpty()) return;
+            String id = operationRegistry.latestPoint(owner);
+            if (id.isEmpty()) return;
+            String intent = operationRegistry.pointIntent(id, owner);
+            if (intent.isEmpty()) return;
+            try {
+                // Restart is read-only. Never resubmit consent or an uncertain action.
+                JSONObject core = session.request(owner, "point.read", id, null);
+                JSONObject binding = operationRegistry.bindRuntime(id, core);
+                if (binding.optString("operation_id").isEmpty()) return;
+                operationRegistry.markPointRead(id, owner, binding.getString("operation_id"));
+                binding.put("intent", intent);
+                mainHandler.post(() -> { if (!closed) present.accept(binding); });
+            } catch (Exception unavailable) {
+                JSONObject cached = operationRegistry.runtimeBinding(id);
+                if ("COMPLETED".equals(cached.optString("state")) && cached.optBoolean("verified")) {
+                    try { cached.put("cached", true); } catch (Exception ignored) { return; }
+                    mainHandler.post(() -> { if (!closed) present.accept(cached); });
+                }
+            }
+        });
     }
 
     @Override
@@ -106,7 +167,11 @@ final class CiContextClient implements CiContextProvider {
                     final String id = operationId;
                     cloudExecutor.execute(() -> {
                         try { pointResult(owner, id, intent, "point.contact", callback); }
-                        catch (Exception e) { deliverError(callback, "owner_operation_unavailable"); }
+                        catch (Exception e) {
+                            JSONObject local = localActionFallback(body);
+                            if (local != null) deliverSuccess(callback, local);
+                            else deliverError(callback, "owner_operation_unavailable");
+                        }
                     });
                     return;
                 }
@@ -187,6 +252,8 @@ final class CiContextClient implements CiContextProvider {
                             "context_runtime_error:" + exc.getClass().getSimpleName()
                     );
                 }
+            } finally {
+                if (!closed && (CiOwnerSession.enabled() || BuildConfig.CI_SYNTHETIC_TEST)) scheduleReceipts(0);
             }
         });
     }
@@ -229,6 +296,17 @@ final class CiContextClient implements CiContextProvider {
                         deliverError(callback, "owner_operation_unavailable");
                     }
                     return;
+                }
+                if (!text.isEmpty()) {
+                    for (String endpoint : CiEndpointConfig.candidates(context, "/ci/intent")) {
+                        try {
+                            JSONObject result = postJson(endpoint, body, operationId);
+                            if (!result.optBoolean("ok")) continue;
+                            operationRegistry.finish(operationId, true, executionPlane(endpoint), result);
+                            deliverSuccess(callback, new JSONObject().put("result", result));
+                            return;
+                        } catch (Exception unavailable) { /* Local read-only intent resolution. */ }
+                    }
                 }
                 failNoLink(operationId);
                 deliverError(callback, "no_live_contact");
@@ -286,6 +364,7 @@ final class CiContextClient implements CiContextProvider {
             operationRegistry.finish(id, true, "owner_cloud", core);
         }
         operationRegistry.markPointRead(id, owner, binding.getString("operation_id"));
+        binding.put("intent", intent);
         deliverRuntimeState(callback, binding);
     }
 
@@ -585,6 +664,7 @@ final class CiContextClient implements CiContextProvider {
     @Override
     public void close() {
         closed = true;
+        mainHandler.removeCallbacks(syncReceipts);
         executor.shutdownNow();
         cloudExecutor.shutdownNow();
         operationRegistry.close();

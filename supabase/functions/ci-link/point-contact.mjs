@@ -20,7 +20,22 @@ export async function pointContact(body, owner, transition) {
       return reply(400, { error: "intent_required" });
     }
     candidate = execute({ message: intent, signalId: body.operationId, source: "ci-point" }, "signal");
-    if (candidate.approvalState === "required") candidate.status = "WAITING_APPROVAL";
+    if (candidate.approvalState === "required") {
+      candidate.status = "WAITING_APPROVAL";
+    } else if (candidate.status === "COMPLETED") {
+      // Only an explicit memory write is fulfilled by this durable transaction.
+      if (candidate.classification === "memory" && /^(remember\b|запам[’']?ятай\s)/iu.test(intent.trim())) {
+        candidate.result.message = "Запис збережено.";
+        candidate.verification.method = "owner_record";
+      } else {
+        candidate.status = "BLOCKED";
+        candidate.result = { outcome: "blocked", message: "No verified executor result." };
+        candidate.verification = { status: "unverified", method: "classification_only" };
+        candidate.verificationResults = [];
+        candidate.verificationAttempt = 0;
+        candidate.nextSuggestedAction = "Await an authorized executor.";
+      }
+    }
   } else if (mode !== "point.read" && mode !== "point.approve") {
     return reply(400, { error: "invalid_mode" });
   }

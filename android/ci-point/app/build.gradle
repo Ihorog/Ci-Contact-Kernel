@@ -9,7 +9,7 @@ def ciOperatorHealthUrl =
                 'https://mcp-http.cimeika.com.ua/operator/health'
 def ciCloudSignalUrl =
         project.findProperty('CI_CLOUD_SIGNAL_URL') ?:
-                'https://ci-link.vercel.app/ci'
+                'https://ci-link.vercel.app/ci/signal'
 
 def envOrProperty = { name ->
     def envValue = System.getenv(name)
@@ -83,7 +83,7 @@ android {
             buildConfigField 'String', 'CI_WEB_ORIGIN', '"http://127.0.0.1:18791"'
             buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'true'
             buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '"http://127.0.0.1:18791"'
-            buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '"http://127.0.0.1:1/disabled"'
+            buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '"http://127.0.0.1:18791/ci/signal"'
             matchingFallbacks = ['debug']
         }
         field {

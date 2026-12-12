@@ -89,6 +89,22 @@ public class CiOperationRegistryTest {
         assertFalse(row.toString().contains("must-not-appear-in-history"));
     }
 
+    @Test public void ownerQueueAndLargeResultSurviveRestart() throws Exception {
+        String first = registry.begin("/ci/contact", new JSONObject(), "owner", "first");
+        String second = registry.begin("/ci/contact", new JSONObject(), "owner", "second");
+        JSONObject core = response("task-b");
+        core.getJSONObject("task").put("result", new JSONObject().put("message", "recorded"))
+                .put("padding", new String(new char[20000]).replace((char) 0, 'x'));
+        registry.bindRuntime(second, core);
+        registry.markPointRead(second, "owner", "task-b");
+        registry.close();
+        registry = new CiOperationRegistry(context, databaseName);
+        assertEquals(first, registry.latestPoint("owner"));
+        assertFalse(registry.pendingCloudSync(16, "").contains(first));
+        assertEquals("recorded", registry.runtimeBinding(second).getJSONObject("payload")
+                .getJSONObject("task").getJSONObject("result").getString("message"));
+    }
+
     @Test public void runtimeMessageCanBeRenderedWithoutAlteringEvidence() throws Exception {
         JSONObject original = new JSONObject().put("outcome", "ok").put("message", "Завершено");
         JSONObject projection = CiOverlayService.normalizeRuntimeResult(original);

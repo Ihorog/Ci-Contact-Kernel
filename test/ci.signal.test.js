@@ -82,3 +82,36 @@ test('webhook payload with privileged action keywords is permission-gated', asyn
   assert.equal(response.body.task.status, 'BLOCKED');
   assert.match(response.body.task.permissionDecision, /deploy/);
 });
+
+test('owner signal binds the bearer and idempotency key to the same task', async t => {
+  const app = createApp({ memoryFilePath: tempMemory });
+  const operationId = 'ci-op-' + crypto.randomUUID();
+  const payload = { mode: 'point.read', operationId };
+  const send = () => request(app).post('/ci/signal').send(payload);
+  const upstream = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(new URL(url).pathname, '/functions/v1/ci-link');
+    assert.equal(init.headers.authorization, 'Bearer fixture');
+    assert.equal(init.headers['idempotency-key'], operationId);
+    assert.deepEqual(JSON.parse(init.body), payload);
+    return Response.json({ operationId, core: { task: { signalId: operationId } } });
+  });
+  await send().expect(401);
+  await send().set('Authorization', 'Bearer fixture').set('Idempotency-Key', 'wrong').expect(400);
+  assert.equal(upstream.mock.callCount(), 0);
+  await send().set('Authorization', 'Bearer fixture').set('Idempotency-Key', operationId).expect(200);
+  upstream.mock.mockImplementation(async () => Response.json({ operationId: 'other' }));
+  await send().set('Authorization', 'Bearer fixture').set('Idempotency-Key', operationId).expect(502);
+});
+
+test('native MCP allows only the supported browser origin', async () => {
+  const { nativeMcp } = await import('../supabase/functions/ci-link/native-mcp.js');
+  const base = 'https://example.test';
+  const call = (origin, method) => nativeMcp(new Request(base, { method, headers: { origin } }), base);
+  const origin = 'https://grok.com';
+  const preflight = await call(origin, 'OPTIONS');
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
+  assert.match(preflight.headers.get('access-control-allow-headers'), /Authorization/);
+  assert.equal((await call(origin, 'POST')).status, 401);
+  assert.equal((await call('https://other.test', 'OPTIONS')).status, 403);
+});

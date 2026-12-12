@@ -36,7 +36,7 @@ final class CiUpdateManager {
     private static final String PREF_READY = "ready_json";
     private static final String LATEST_RELEASE =
             "https://api.github.com/repos/Ihorog/Ci-Contact-Kernel/releases/latest";
-    private static final long CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L;
+    private static final Object DOWNLOAD_LOCK = new Object();
 
     private final Context context;
     private final Callback callback;
@@ -45,7 +45,8 @@ final class CiUpdateManager {
     private final SharedPreferences prefs;
     private volatile boolean closed;
     private volatile boolean ready;
-    private Runnable periodicCheck;
+    private final SharedPreferences.OnSharedPreferenceChangeListener readyListener =
+            (preferences, key) -> { if (PREF_READY.equals(key) && !closed) restoreReady(); };
 
     CiUpdateManager(Context context, Callback callback) {
         this.context = context.getApplicationContext();
@@ -54,21 +55,18 @@ final class CiUpdateManager {
     }
 
     void start() {
+        prefs.registerOnSharedPreferenceChangeListener(readyListener);
+        restoreReady();
+        CiUpdateScheduler.schedule(context);
+        checkNow();
+    }
+
+    private void restoreReady() {
         executor.execute(() -> {
             JSONObject cached = readyUpdate();
             ready = cached != null;
             if (cached != null && !closed) deliverReady(cached);
         });
-        CiUpdateScheduler.schedule(context);
-        checkNow();
-        periodicCheck = new Runnable() {
-            @Override public void run() {
-                if (closed) return;
-                checkNow();
-                mainHandler.postDelayed(this, CHECK_INTERVAL_MS);
-            }
-        };
-        mainHandler.postDelayed(periodicCheck, CHECK_INTERVAL_MS);
     }
 
     void checkNow() {
@@ -85,19 +83,25 @@ final class CiUpdateManager {
                 JSONObject release = getJson(LATEST_RELEASE);
                 JSONObject update = resolveUpdate(release);
                 if (update == null) return;
-                File apk = downloadAndVerify(update);
-                if (apk == null) return;
-                update.put("local_path", apk.getAbsolutePath());
-                update.put("state", "update_ready");
-                prefs.edit().putString(PREF_READY, update.toString()).apply();
-                ready = true;
-                deliverReady(update);
+                synchronized (DOWNLOAD_LOCK) {
+                    if (!closed) publishDownload(update);
+                }
             } catch (Exception exc) {
                 deliverState("update_check_failed", evidence("error", exc.getClass().getSimpleName()));
             } finally {
                 if (done != null) done.run();
             }
         });
+    }
+
+    private void publishDownload(JSONObject update) throws Exception {
+        File apk = downloadAndVerify(update);
+        if (closed) return;
+        update.put("local_path", apk.getAbsolutePath());
+        update.put("state", "update_ready");
+        if (!prefs.edit().putString(PREF_READY, update.toString()).commit()) {
+            throw new IllegalStateException("update_storage_failed");
+        }
     }
 
     boolean hasReadyUpdate() {
@@ -109,6 +113,7 @@ final class CiUpdateManager {
         if (raw == null || raw.trim().isEmpty()) return null;
         try {
             JSONObject update = new JSONObject(raw);
+            if (compareVersions(BuildConfig.VERSION_NAME, update.optString("version", "0")) >= 0) return null;
             File apk = new File(update.optString("local_path", ""));
             if (!apk.isFile()) return null;
             if (!verifyDigest(apk, update.optString("sha256", ""))) return null;
@@ -119,7 +124,7 @@ final class CiUpdateManager {
     }
 
     boolean installReady() {
-        if (!ready || closed) return false;
+        if (closed || !prefs.contains(PREF_READY)) return false;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !context.getPackageManager().canRequestPackageInstalls()) {
@@ -167,8 +172,9 @@ final class CiUpdateManager {
 
     void acknowledgeInstalledVersion() {
         executor.execute(() -> {
-            JSONObject update = readyUpdate();
-            if (update == null) return;
+            JSONObject update;
+            try { update = new JSONObject(prefs.getString(PREF_READY, "")); }
+            catch (Exception invalid) { return; }
             if (compareVersions(BuildConfig.VERSION_NAME, update.optString("version", "0")) >= 0) {
                 prefs.edit().remove(PREF_READY).apply();
                 ready = false;
@@ -179,7 +185,7 @@ final class CiUpdateManager {
 
     void close() {
         closed = true;
-        if (periodicCheck != null) mainHandler.removeCallbacks(periodicCheck);
+        prefs.unregisterOnSharedPreferenceChangeListener(readyListener);
         executor.shutdownNow();
     }
 
@@ -188,7 +194,7 @@ final class CiUpdateManager {
         String version = tag.startsWith("ci-point-v")
                 ? tag.substring("ci-point-v".length())
                 : "";
-        if (version.isEmpty() || compareVersions(version, BuildConfig.VERSION_NAME) <= 0) {
+        if (!version.matches("[0-9]+[.][0-9]+[.][0-9]+") || compareVersions(version, BuildConfig.VERSION_NAME) <= 0) {
             return null;
         }
 
@@ -199,7 +205,7 @@ final class CiUpdateManager {
             JSONObject candidate = assets.optJSONObject(i);
             if (candidate == null) continue;
             String name = candidate.optString("name", "");
-            if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+            if (name.equals("Ci-Point-v" + version + ".apk")) {
                 asset = candidate;
                 break;
             }
@@ -208,7 +214,7 @@ final class CiUpdateManager {
 
         String digest = asset.optString("digest", "");
         String sha256 = digest.startsWith("sha256:") ? digest.substring(7) : "";
-        if (sha256.isEmpty()) return null;
+        if (!sha256.matches("[0-9a-f]{64}")) return null;
 
         JSONObject out = new JSONObject();
         out.put("version", version);
@@ -226,7 +232,7 @@ final class CiUpdateManager {
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IllegalStateException("update_dir_unavailable");
         }
-        File apk = new File(dir, "Ci-Point-v" + version + ".apk");
+        File apk = new File(dir, "Ci-Point-v" + version + "-" + update.getString("sha256") + ".apk");
         if (apk.isFile() && verifyDigest(apk, update.getString("sha256"))) {
             return apk;
         }

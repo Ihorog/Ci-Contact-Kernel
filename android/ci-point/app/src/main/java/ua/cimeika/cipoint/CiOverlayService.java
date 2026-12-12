@@ -108,21 +108,27 @@ public final class CiOverlayService extends Service {
         });
     }
 
+    private String approvalAtDown = "";
+    private org.json.JSONObject updateAtDown;
+    private org.json.JSONObject deferredBinding;
+    private long deferredGeneration;
+
+    private boolean visibleApproval() {
+        return ciPhase == CiPhase.CONFIRM && resultProjection != null && resultProjection.isVisible()
+                && lastRuntimeBinding != null && CiOverlayPhase.approvalMatches(confirmOperationId,
+                lastRuntimeBinding.optString("local_operation_id"), lastRuntimeBinding.optString("state"));
+    }
+
     private void clickContext() {
-        if (CiGestureRouter.authorizes(1, verifiedLinked())) {
-            android.util.Log.i("CiPointGesture", "tap authorize");
+        if (visibleApproval() && confirmOperationId.equals(approvalAtDown)) {
+            String operation = confirmOperationId;
+            confirmOperationId = "";
+            ciPhase = CiPhase.CONTEXT;
+            clickMessage("Перевіряю стан дії…");
+            resumeOwnerPoint(operation, true);
             return;
         }
         android.util.Log.i("CiPointGesture", "tap none");
-    }
-
-    /** A local context card is a choice, not a verified linked action. */
-    private boolean verifiedLinked() {
-        if (lastRuntimeBinding == null || !lastRuntimeBinding.optBoolean("verified", false)) return false;
-        if (!"COMPLETED".equalsIgnoreCase(lastRuntimeBinding.optString("state", ""))) return false;
-        String id = lastRuntimeBinding.optString("local_operation_id", "");
-        if (id.isEmpty() || activeTarget() != null) return false;
-        return true;
     }
 
     private void projectClick(org.json.JSONObject payload) {
@@ -238,6 +244,10 @@ public final class CiOverlayService extends Service {
         dockSide = prefs.getString(PREF_DOCK_SIDE, "");
         if (Settings.canDrawOverlays(this)) {
             attachCi();
+            final long generation = runtimePresentationGeneration;
+            ((CiContextClient) contextProvider).restorePoint(binding -> {
+                if (generation == runtimePresentationGeneration) handleRuntimeBinding(binding);
+            });
         }
     }
 
@@ -371,6 +381,9 @@ public final class CiOverlayService extends Service {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 interactionGeneration++;
+                if (pendingTapCommit != null) handler.removeCallbacks(pendingTapCommit);
+                approvalAtDown = visibleApproval() ? confirmOperationId : "";
+                updateAtDown = pendingUpdate;
                 if (swipeVisuals != null) swipeVisuals.clear();
                 downRawX = event.getRawX();
                 downRawY = event.getRawY();
@@ -392,7 +405,6 @@ public final class CiOverlayService extends Service {
                 float moveDx = event.getRawX() - downRawX;
                 float moveDy = event.getRawY() - downRawY;
                 double moveDistance = Math.hypot(moveDx, moveDy);
-                float swipeMin = dp(CiGestureRouter.SWIPE_MIN_DP);
                 float dragSlop = dp(CiGestureRouter.DRAG_SLOP_DP);
                 if (overlayState == OverlayState.MOVE
                         || (longPressTriggered && moveDistance >= dragSlop)) {
@@ -404,7 +416,10 @@ public final class CiOverlayService extends Service {
                     moveCi(startX + Math.round(moveDx), startY + Math.round(moveDy));
                 } else {
                     updateCircularGesture(event.getRawX(), event.getRawY());
-                    if (moveDistance >= swipeMin) cancelLongPress();
+                    if (moveDistance >= dragSlop) {
+                        cancelLongPress();
+                        cancelPendingTapActivation();
+                    }
                 }
                 return true;
 
@@ -414,6 +429,7 @@ public final class CiOverlayService extends Service {
                 return true;
 
             case MotionEvent.ACTION_CANCEL:
+                cancelPendingTapActivation();
                 cancelLongPress();
                 if (overlayState == OverlayState.MOVE || dragging) finishMove();
                 return true;
@@ -441,6 +457,7 @@ public final class CiOverlayService extends Service {
                         circular,
                         accumulatedGestureAngle > 0d);
         longPressTriggered = false;
+        if (!"tap".equals(decision.kind)) cancelPendingTapActivation();
         if ("drag".equals(decision.kind)) {
             finishMove();
             return;
@@ -511,7 +528,9 @@ public final class CiOverlayService extends Service {
             @Override public void onSuccess(org.json.JSONObject payload) {
                 if (generation != runtimePresentationGeneration) return;
                 org.json.JSONObject result = payload == null ? null : payload.optJSONObject("result");
-                if (!CiContactPresentation.speakableAnswer(result)) showNoLink();
+                if (result == null || !isDisplayableResult(result)) { showNoLink(); return; }
+                showResultProjection(payload.optBoolean("offline") ? labelOfflineResult(result, false) : result);
+                if (!payload.optBoolean("offline")) voiceController.speakVerified(result);
             }
 
             @Override public void onError(String error) {
@@ -523,6 +542,11 @@ public final class CiOverlayService extends Service {
             @Override public void onRuntimeState(org.json.JSONObject binding) {
                 if (generation != runtimePresentationGeneration) return;
                 handleRuntimeBinding(binding);
+                if (binding.optBoolean("verified") && ciPhase == CiPhase.RESULT
+                        && lastDisplayableResult != null && binding.optString("local_operation_id")
+                        .equals(lastDisplayableResult.optString("local_operation_id"))) {
+                    voiceController.speakVerified(lastDisplayableResult);
+                }
             }
         });
     }
@@ -575,7 +599,8 @@ public final class CiOverlayService extends Service {
             return;
         }
         if (pendingUpdate != null && updateManager != null && updateManager.hasReadyUpdate()
-                && !verifiedLinked()) {
+                && pendingUpdate == updateAtDown && approvalAtDown.isEmpty()
+                && ciPhase != CiPhase.CONFIRM && activeTarget() == null) {
             android.util.Log.i("CiPointGesture", "tap update");
             updateManager.installReady();
             return;
@@ -600,10 +625,24 @@ public final class CiOverlayService extends Service {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                 || !SpeechRecognizer.isRecognitionAvailable(this)
                 || voiceController == null) {
-            showNoLink();
+            showTypedContact();
             return;
         }
         voiceController.toggle();
+    }
+
+    private void showTypedContact() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint("Напишіть Ci");
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2048)});
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Ci").setView(input)
+                .setPositiveButton("Надіслати", (d, which) -> {
+                    String text = input.getText().toString().trim();
+                    if (!text.isEmpty()) beginLiveContact(text);
+                }).setNegativeButton("Скасувати", null).create();
+        dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
+        dialog.show();
     }
 
     private void handleUpdateReady(org.json.JSONObject update) {
@@ -657,7 +696,6 @@ public final class CiOverlayService extends Service {
     }
 
     private void toggleClock() {
-        longPressTriggered = true;
         cancelPendingTapActivation();
         clockVisible = !clockVisible;
         if (watchHalo != null) {
@@ -811,6 +849,14 @@ public final class CiOverlayService extends Service {
 
     private void setState(OverlayState next) {
         overlayState = next;
+        if (deferredBinding != null && CiOverlayPhase.acceptsRuntimeReadback(next.name())) {
+            org.json.JSONObject saved = deferredBinding;
+            long generation = deferredGeneration;
+            deferredBinding = null;
+            handler.post(() -> {
+                if (generation == runtimePresentationGeneration) handleRuntimeBinding(saved);
+            });
+        }
         if (prefs != null && (next == OverlayState.PASSIVE || next == OverlayState.DOCKED)) {
             prefs.edit().putString(PREF_STATE, next.name()).apply();
         }
@@ -1175,7 +1221,28 @@ public final class CiOverlayService extends Service {
 
     private void handleContextCardTap(CiContextCard card) {
         if (card == null) return;
+        if (contextHalo == null || !contextHalo.isVisible() || visibleApproval()) return;
+        clickTarget = card;
         android.util.Log.i("CiPointGesture", "context-select");
+        // Selection can request context, never authorize an external action.
+        if (!"resolve_intent".equals(card.action) && !"restore_context".equals(card.action)
+                && !"context_newer".equals(card.action) && !"next_stage".equals(card.action)
+                && !"previous_state".equals(card.action)) return;
+        final long generation = ++contextGeneration;
+        final long runtime = ++runtimePresentationGeneration;
+        clearContextHalo();
+        contextProvider.execute(card, currentContextState(), new CiContextProvider.Callback() {
+            @Override public void onSuccess(org.json.JSONObject payload) {
+                if (runtime == runtimePresentationGeneration && CiOverlayPhase.acceptsRuntimeReadback(overlayState.name()))
+                    handleContextActionPayload(payload, generation);
+            }
+            @Override public void onError(String error) {
+                if (runtime == runtimePresentationGeneration) showNoLink();
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (runtime == runtimePresentationGeneration) handleRuntimeBinding(binding);
+            }
+        });
     }
 
     private void handleContextCardSwipe(CiContextCard card, String direction) {
@@ -1240,7 +1307,7 @@ public final class CiOverlayService extends Service {
                 ciPhase = CiPhase.CONFIRM;
             } else {
                 ciPhase = CiPhase.RESULT;
-                executeResolvedAction(action, result);
+                // Selecting a context never grants permission to launch an executor.
             }
         }
         if (generation != contextGeneration) return;
@@ -1264,7 +1331,12 @@ public final class CiOverlayService extends Service {
 
     private void handleRuntimeBinding(org.json.JSONObject binding) {
         if (binding == null || binding.length() == 0) return;
-        if (!CiOverlayPhase.acceptsRuntimeReadback(overlayState.name())) return;
+        if (!CiOverlayPhase.acceptsRuntimeReadback(overlayState.name())) {
+            deferredBinding = binding;
+            deferredGeneration = runtimePresentationGeneration;
+            return;
+        }
+        confirmOperationId = "";
         lastRuntimeBinding = binding;
         // An acknowledgement for this operation can arrive after its web selection.
         // Keep the selection visible while still allowing later approval or error states.
@@ -1296,7 +1368,14 @@ public final class CiOverlayService extends Service {
 
         if ("WAITING_APPROVAL".equals(runtimeState)) {
             confirmOperationId = binding.optString("local_operation_id", "");
-            clickMessage("Підтвердити цю дію? Натисніть Ci");
+            String intent = binding.optString("intent").trim();
+            if (intent.isEmpty()) {
+                confirmOperationId = "";
+                clickMessage("Не вдалося визначити дію");
+                return;
+            }
+            clearContextHalo();
+            clickMessage("Підтвердити дію «" + intent + "»? Натисніть Ci");
             ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             if (watchHalo != null && watchHalo.isVisible()) {
@@ -1319,8 +1398,13 @@ public final class CiOverlayService extends Service {
                     ? task.optJSONObject("result")
                     : null;
             result = normalizeRuntimeResult(result);
+            if (binding.optBoolean("cached") && result != null) result = labelOfflineResult(result, true);
             if (result != null && isDisplayableResult(result)) {
-                try { result.put("local_operation_id", binding.optString("local_operation_id")); }
+                try {
+                    result.put("local_operation_id", binding.optString("local_operation_id"));
+                    result.put("evidence", new org.json.JSONObject().put("verified", true)
+                            .put("verification", task.optJSONObject("verification")));
+                }
                 catch (org.json.JSONException ignored) { return; }
                 ciPhase = CiPhase.RESULT;
                 lastDisplayableResult = result;

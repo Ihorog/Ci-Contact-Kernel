@@ -107,7 +107,7 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
 
     // The transport key selects one Ci UUID. Only that UUID authorizes dispatch.
     const task = ci.createTask({ idempotencyKey, type: 'intent',
-      signal: seal(key, idempotencyKey, { intent, returnAddress }),
+      signal: seal(key, idempotencyKey, { senderId: m.from.id, intent, returnAddress }),
       permissionLevel: PERMISSION_LEVELS.L1_DRAFT, parentId: parent?.id ?? null,
       requiredVerifiers: ['gpt', 'telegram'], maxVerificationRetries: 0
     }, 'telegram.mock', false);
@@ -120,10 +120,31 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
         task.targetNode !== 'ci.ai.node') return finish(S.BLOCKED);
     const signal = unseal(key, task.idempotencyKey, task.payload.signal);
     const address = signal.returnAddress;
-    ci.transition(task, S.RUNNING);
-    const gpt = await requestGpt({ operation: { id: operationId, intent: format(signal.intent) },
-      model: 'mock', apiKey: 'synthetic', reserveSpend,
-      fetchImpl: (url, options) => mockGpt(operationId, url, options) });
+    const input = format(signal.intent);
+    // Under the writer lock, persist the grant and its exact route before dispatch.
+    // A restart after this boundary requires reconciliation, even without a receipt.
+    let dispatched = false;
+    const gpt = await requestGpt({ operation: { id: operationId, intent: input },
+      model: 'mock', apiKey: 'synthetic',
+      async reserveSpend(grant) {
+        if (task.status !== S.WAITING_PERMISSION || grant.operationId !== operationId ||
+            grant.model !== 'mock' || grant.maxOutputTokens !== 512 || grant.input !== input)
+          return { authorized: false };
+        const decision = await reserveSpend(Object.freeze(grant));
+        if (decision?.authorized !== true || decision.operationId !== operationId)
+          return { authorized: false };
+        const route = seal(key, operationId, { senderId: signal.senderId, returnAddress: address,
+          idempotencyKey, parentId: task.payload.parentId });
+        ci.transition(task, S.RUNNING, { reservation: { operationId, route,
+          model: grant.model, maxOutputTokens: grant.maxOutputTokens, maxCalls: 1 } });
+        return { authorized: true, operationId };
+      },
+      fetchImpl(url, options) {
+        if (dispatched || task.status !== S.RUNNING || task.reservation?.operationId !== operationId)
+          throw new Error('Dispatch unavailable');
+        dispatched = true;
+        return mockGpt(operationId, url, options);
+      } });
     if (gpt.state === 'BLOCKED') return finish(S.BLOCKED);
     if (gpt.state !== 'RESULT_RECEIVED' || gpt.operationId !== operationId ||
         !gpt.responseId || gpt.text.length > 4096) return finish(S.UNKNOWN);

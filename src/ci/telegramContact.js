@@ -20,7 +20,9 @@ function admitTelegram({ secret, bindings, botId, ownsReply }, header, update) {
       m.from?.is_bot !== false || m.sender_chat || !id(m.chat.id) || !id(m.from.id) ||
       !Number.isSafeInteger(m.message_id) || m.message_id <= 0 ||
       typeof m.text !== 'string' || m.text.length > 4096) return ignored;
-  if (!bindings.some(b => b && b.chatId === id(m.chat.id) && b.userId === id(m.from.id))) return ignored;
+  if (!bindings.some(b => b && b.chatId === id(m.chat.id) && b.userId === id(m.from.id) &&
+      (!Object.hasOwn(b, 'threadId') || (m.message_thread_id !== undefined &&
+        (b.threadId === m.message_thread_id || b.threadId === id(m.message_thread_id)))))) return ignored;
   if (m.message_thread_id !== undefined &&
       (!Number.isSafeInteger(m.message_thread_id) || m.message_thread_id <= 0)) return ignored;
   const command = /^\/ci(?:@Cimeika_bot)?(?:\s|$)/i;

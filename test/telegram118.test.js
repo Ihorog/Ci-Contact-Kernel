@@ -247,3 +247,77 @@ test('another writer cannot dispatch the same update while GPT is pending', asyn
   assert.equal((await other(secret, update())).code, 'duplicate');
   assert.deepEqual([f.spends.length, f.calls.length, f.sends.length], [1, 1, 1]);
 });
+
+test('topic binding rejects missing or different topic before accepting this update', async t => {
+  const f = fixture(t);
+  for (const threadId of [3, '3']) {
+    const receive = f.open({ config: { ...f.options.config,
+      bindings: [{ chatId: '-100', userId: '12', threadId }] } });
+    for (const message_thread_id of [undefined, 4, '3', null]) {
+      assert.equal((await receive(secret, update(1, { message_thread_id }))).code, 'ignored');
+    }
+    assert.equal(f.snapshots().length, 0);
+  }
+  assert.equal(f.spends.length, 0);
+  const receive = f.open({ config: { ...f.options.config,
+    bindings: [{ chatId: '-100', userId: '12', threadId: '3' }] } });
+  assert.equal((await receive(secret, update())).code, 'COMPLETED');
+  assert.equal(f.sends[0].request.message_thread_id, 3);
+});
+
+test('before GPT the private journal binds one grant to sender, update and return address', async t => {
+  const f = fixture(t);
+  let snapshot;
+  const receive = f.open({ mockGpt(...args) {
+    [snapshot] = f.snapshots();
+    return f.options.mockGpt(...args);
+  } });
+  const { operationId, code } = await receive(secret, update());
+  assert.equal(code, 'COMPLETED');
+  assert.equal(snapshot.status, 'RUNNING');
+  const { route, ...grant } = snapshot.reservation;
+  assert.deepEqual(grant, { operationId, model: 'mock', maxOutputTokens: 512, maxCalls: 1 });
+  const bytes = Buffer.from(route, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', f.options.key, bytes.subarray(0, 12));
+  decipher.setAAD(Buffer.from(operationId));
+  decipher.setAuthTag(bytes.subarray(12, 28));
+  assert.deepEqual(JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()])), {
+    senderId: 12, returnAddress: { chatId: '-100', messageId: 11, threadId: 3 },
+    idempotencyKey: snapshot.idempotencyKey, parentId: null });
+  assert.equal((await f.open()(secret, update(1, { from: { id: 13, is_bot: false } }))).code, 'duplicate');
+  assert.deepEqual([f.spends.length, f.calls.length, f.sends.length], [1, 1, 1]);
+});
+
+test('failed reservation write prevents dispatch even with a permissive budget mock', async t => {
+  const f = fixture(t);
+  const receive = f.open({ reserveSpend(grant) {
+    fs.renameSync(f.file, f.file + '.original');
+    fs.writeFileSync(f.file, '', { mode: 0o600 });
+    return { authorized: true, operationId: grant.operationId };
+  } });
+  assert.equal((await receive(secret, update())).status, 503);
+  assert.equal(f.calls.length + f.sends.length, 0);
+});
+
+test('two independent Telegram receipts match the authorized topic and original messages', async t => {
+  const f = fixture(t);
+  // Fixed provider fixtures, never built from the outgoing request.
+  const receipts = [1, 2].map(i => ({ ok: true, result: {
+    chat: { id: -100, type: 'supergroup' }, from: { id: 7, is_bot: true },
+    message_id: 700 + i, message_thread_id: 3, reply_to_message: { message_id: 10 + i },
+    text: 'synthetic-answer-' + i
+  } }));
+  const delivered = [];
+  const receive = f.open({ config: { ...f.options.config,
+    bindings: [{ chatId: '-100', userId: '12', threadId: 3 }] },
+    mockTelegram(id, request) {
+      delivered.push({ id, request });
+      return receipts[delivered.length - 1];
+    } });
+  const first = await receive(secret, update());
+  const second = await receive(secret, update(2, { text: 'next', reply_to_message: receipts[0].result }));
+  assert.deepEqual([first.code, second.code], ['COMPLETED', 'COMPLETED']);
+  assert.deepEqual(delivered.map(d => d.id), [first.operationId, second.operationId]);
+  assert.deepEqual(delivered.map(d => [d.request.chat_id, d.request.message_thread_id,
+    d.request.reply_parameters.message_id]), [['-100', 3, 11], ['-100', 3, 12]]);
+});

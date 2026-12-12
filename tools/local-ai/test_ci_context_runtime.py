@@ -9,6 +9,13 @@ from ci_context_runtime import (
 
 
 class ContextRuntimeTest(unittest.TestCase):
+    def test_four_context_directions_are_distinct(self):
+        for direction in ("parts", "next", "established", "potential"):
+            gesture = "context_" + direction
+            card = fallback_cards({"gesture": gesture})[0]
+            self.assertEqual(card["routing"]["capability"], gesture)
+            self.assertEqual(card["routing"]["action"], "resolve_intent")
+
     def test_fallback_materializes_three_cards(self):
         cards = fallback_cards({"gesture": "swipe_left", "context": {}})
         self.assertEqual(len(cards), 3)
@@ -61,6 +68,36 @@ class ContextRuntimeTest(unittest.TestCase):
         self.assertEqual(context["verified_resources"]["trusted_resources"], 6)
         self.assertTrue(context["verified_resources"]["server_authoritative"])
         self.assertEqual(context["source"], "ci-android-overlay")
+
+    def test_web_input_keeps_card_and_respects_confirmation(self):
+        for confirmation in (False, True):
+            card = normalize_card({"id": "draft", "context": {"intent": "Доповнити опис"},
+                                   "routing": {"action": "request_web_input"},
+                                   "execution": {"requiresConfirmation": confirmation}})
+            result, _ = execute_context_card({"card": card}, None, lambda r, _: r, lambda _: [])
+            self.assertEqual(result["selected_card_id"], "draft")
+            self.assertEqual(result["query"], "Доповнити опис")
+            self.assertEqual(result["requires_confirmation"], confirmation)
+            if confirmation:
+                self.assertNotIn("projection", result)
+            else:
+                self.assertEqual(result["projection"]["input"], "text")
+
+    def test_input_consumed_once_by_selected_operation(self):
+        calls = []
+        def resolve(text, state):
+            calls.append((text, state["operation_id"]))
+            return {"answer": "processed"}
+        payload = {"operation_id": "ci-op-1", "card": {"id": "draft",
+                   "context": {"intent": "describe"}, "routing": {"action": "request_web_input"}},
+                   "web_return": {"operation_id": "ci-op-1", "user_input": "example"}}
+        result, _ = execute_context_card(payload, resolve, None, lambda _: [])
+        self.assertEqual(result["answer"], "processed")
+        self.assertNotIn("projection", result)
+        payload["web_return"]["operation_id"] = "ci-op-2"
+        with self.assertRaises(ValueError):
+            execute_context_card(payload, resolve, None, lambda _: [])
+        self.assertEqual(calls, [("describe\nexample", "ci-op-1")])
 
     def test_action_evolves_to_next_cards(self):
         card = fallback_cards({"gesture": "tap", "context": {}})[0]

@@ -154,9 +154,39 @@ function createApp(options = {}) {
   app.use('/ciopen', ciRateLimiter);
   app.use('/mcp/keenetic', ciRateLimiter);
 
-  app.post('/ci/signal', (req, res) => {
+  app.post('/ci/signal', async (req, res) => {
     const payload = req.body || {};
+    // Owner operations must never fall through to the public task queue.
+    if (String(payload.mode || '').startsWith('point.')) {
+      res.set('Cache-Control', 'no-store');
+      const authorization = req.get('Authorization') || '';
+      if (!/^Bearer [^ ]+$/i.test(authorization)) return res.sendStatus(401);
+      if (!['point.contact', 'point.read', 'point.approve'].includes(payload.mode)
+          || !payload.operationId || payload.operationId !== req.get('Idempotency-Key')) {
+        return res.sendStatus(400);
+      }
+      try {
+        const upstream = await fetch('https://itrapcdvlhvyahbdvpdc.supabase.co/functions/v1/ci-link', {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+          headers: { authorization, 'content-type': 'application/json', 'idempotency-key': payload.operationId },
+          body: JSON.stringify(payload)
+        });
+        const data = await upstream.json();
+        if (upstream.ok && (data.operationId !== payload.operationId ||
+            data.core?.task?.signalId !== payload.operationId)) return res.sendStatus(502);
+        return res.status(upstream.status).json(data);
+      } catch { return res.sendStatus(503); }
+    }
     const idempotencyKey = req.get('Idempotency-Key') || payload.idempotencyKey || payload.signalId || null;
+    if (payload.source === 'ci-point' && payload.type === 'event' && payload.evidenceHash) {
+      if (!/^ci-op-[0-9a-f-]{36}$/.test(payload.signalId) || idempotencyKey !== payload.signalId
+          || !/^[a-f0-9]{64}$/.test(payload.evidenceHash)) return res.sendStatus(400);
+      const receipt = orchestrator.createTask({
+        signalId: payload.signalId, idempotencyKey, type: 'event', evidenceHash: payload.evidenceHash
+      }, 'ci-point-receipt', true);
+      if (receipt.payload.evidenceHash !== payload.evidenceHash) return res.sendStatus(409);
+      return res.status(202).json({ task: taskSummary(receipt) });
+    }
     const task = orchestrator.createTask({
       ...payload,
       idempotencyKey,

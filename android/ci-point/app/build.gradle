@@ -44,8 +44,8 @@ android {
         minSdk 26
         targetSdk 33
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 18
-        versionName '0.8.0'
+        versionCode 19
+        versionName '0.9.0'
 
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',
                 quoteBuildConfig(ciOperatorBaseUrl)

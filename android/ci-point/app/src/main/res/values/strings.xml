@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ci_screen_sense">Сі може читати екран, лише якщо ви самі увімкнете цю службу. Без неї точка працює від годинника і власної пам’яті.</string>
+</resources>

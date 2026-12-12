@@ -37,6 +37,6 @@ if adb shell dumpsys activity activities | grep -q CiWebActionActivity; then
   echo "A single tap authorized a local web flow"
   exit 1
 fi
-[[ "$(adb logcat -d -s CiPointGesture:I)" == *"tap none"* ]]
+[[ "$(adb logcat -d -s CiPointGesture:I)" == *"tap unfold"* ]]
 echo "CI_FIELD_TAP_NO_AUTHORIZE=$ID"
 sha256sum "$APK"

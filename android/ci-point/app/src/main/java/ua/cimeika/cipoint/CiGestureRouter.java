@@ -2,9 +2,9 @@ package ua.cimeika.cipoint;
 
 /**
  * Owner-accepted Ci Point gesture canon (manifest amendment 1.7, CI-DEP-009/010).
- * One tap authorizes only a verified linked action. Two taps show or hide the
- * clock. Three taps open the Cimeika web space. Hold starts a conversation.
- * Swipes open context and never authorize. Drag still docks the point.
+ * One tap unfolds or selects and never executes. Two taps show or hide the
+ * clock. Three taps open Cimeika, falling back to the Ci GPT link. Hold starts
+ * voice. Swipes rotate the honeycomb and never authorize. Drag still docks.
  */
 final class CiGestureRouter {
     static final int SWIPE_MIN_DP = 24;
@@ -59,15 +59,15 @@ final class CiGestureRouter {
     }
 
     static String tapMeaning(int count) {
-        if (count == 1) return "authorize";
+        if (count == 1) return "unfold";
         if (count == 2) return "clock";
         if (count >= 3) return "cimeika";
         return "none";
     }
 
-    /** Choosing or opening context locally is not authorization. */
+    /** A single tap never executes. Confirmation is a separate control. */
     static boolean authorizes(int tapCount, boolean verifiedLinked) {
-        return tapCount == 1 && verifiedLinked;
+        return tapCount == 1 && verifiedLinked && CiHoneycomb.tapExecutes();
     }
 
     static boolean swipeAuthorizes(Command command) {

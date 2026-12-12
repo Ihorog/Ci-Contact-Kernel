@@ -33,6 +33,7 @@ public final class CiOverlayService extends Service {
     public static final String ACTION_SHOW = "ua.cimeika.cipoint.SHOW";
     public static final String ACTION_HIDE = "ua.cimeika.cipoint.HIDE";
     public static final String ACTION_INSTALL_UPDATE = "ua.cimeika.cipoint.INSTALL_UPDATE";
+    public static final String ACTION_STOP = "ua.cimeika.cipoint.STOP";
     public static final String ACTION_CI_CLICK = "ua.cimeika.ci.action.CLICK";
     public static final String ACTION_CI_GESTURE = "ua.cimeika.ci.action.GESTURE";
     public static final String ACTION_CI_RESULT = "ua.cimeika.ci.action.RESULT";
@@ -45,6 +46,8 @@ public final class CiOverlayService extends Service {
     private static final String PREF_HIDDEN = "hidden";
     private static final String PREF_STATE = "state";
     private static final String PREF_DOCK_SIDE = "dock_side";
+    private static final String PREF_DISABLED = "point_disabled";
+    private static final long FOLD_IDLE_MS = 12_000L;
     private static final long LONG_PRESS_MS = 420L;
     private static final long TAP_COMMIT_MS = 480L;
     private static final int HIDDEN_VISIBLE_DP = 12;
@@ -128,7 +131,8 @@ public final class CiOverlayService extends Service {
             resumeOwnerPoint(operation, true);
             return;
         }
-        android.util.Log.i("CiPointGesture", "tap none");
+        if (folded) unfold();
+        else fold("logo");
     }
 
     private void projectClick(org.json.JSONObject payload) {
@@ -187,6 +191,12 @@ public final class CiOverlayService extends Service {
     private boolean clockVisible = true;
     private int tapCount;
     private Runnable pendingTapCommit;
+    private boolean folded = true;
+    private int honeycombRotation;
+    private CiHoneycomb.Board honeycombBoard;
+    private CiHoneycombView honeycombView;
+    private WindowManager.LayoutParams honeycombParams;
+    private Runnable foldIdle;
     private Runnable pendingLongPress;
     private float gestureCenterX;
     private float gestureCenterY;
@@ -242,7 +252,7 @@ public final class CiOverlayService extends Service {
         edgeInset = dp(18);
 
         dockSide = prefs.getString(PREF_DOCK_SIDE, "");
-        if (Settings.canDrawOverlays(this)) {
+        if (Settings.canDrawOverlays(this) && (prefs == null || !prefs.getBoolean(PREF_DISABLED, false))) {
             attachCi();
             final long generation = runtimePresentationGeneration;
             ((CiContextClient) contextProvider).restorePoint(binding -> {
@@ -257,6 +267,22 @@ public final class CiOverlayService extends Service {
             return START_NOT_STICKY;
         }
         String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            if (prefs != null) prefs.edit().putBoolean(PREF_DISABLED, true).apply();
+            fold("stop");
+            detachCiViews();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (prefs != null && prefs.getBoolean(PREF_DISABLED, false) && !ACTION_SHOW.equals(action)) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_SHOW.equals(action) && prefs != null) {
+            prefs.edit().putBoolean(PREF_DISABLED, false).apply();
+        }
         if (ACTION_HIDE.equals(action)) {
             hideCi();
             return START_STICKY;
@@ -615,6 +641,7 @@ public final class CiOverlayService extends Service {
             space.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(space);
         } catch (Exception exc) {
+            if (externalAssistant != null && !"failed".equals(externalAssistant.open())) return;
             showNoLink();
         }
     }
@@ -625,24 +652,10 @@ public final class CiOverlayService extends Service {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                 || !SpeechRecognizer.isRecognitionAvailable(this)
                 || voiceController == null) {
-            showTypedContact();
+            showNoLink();
             return;
         }
         voiceController.toggle();
-    }
-
-    private void showTypedContact() {
-        android.widget.EditText input = new android.widget.EditText(this);
-        input.setHint("Напишіть Ci");
-        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(2048)});
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
-                .setTitle("Ci").setView(input)
-                .setPositiveButton("Надіслати", (d, which) -> {
-                    String text = input.getText().toString().trim();
-                    if (!text.isEmpty()) beginLiveContact(text);
-                }).setNegativeButton("Скасувати", null).create();
-        dialog.getWindow().setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY);
-        dialog.show();
     }
 
     private void handleUpdateReady(org.json.JSONObject update) {
@@ -930,6 +943,7 @@ public final class CiOverlayService extends Service {
                 : CiGestureRouter.Command.RESERVED;
         String semantic = semanticForSwipeCommand(command, direction);
         android.util.Log.i("CiPointGesture", "swipe " + direction + " " + semantic);
+        rotateHoneycomb(direction, semantic);
         emitGesture(dx, dy, duration, direction, semantic);
 
         OverlayState returnState = stableStateFromPrefs();
@@ -1224,25 +1238,6 @@ public final class CiOverlayService extends Service {
         if (contextHalo == null || !contextHalo.isVisible() || visibleApproval()) return;
         clickTarget = card;
         android.util.Log.i("CiPointGesture", "context-select");
-        // Selection can request context, never authorize an external action.
-        if (!"resolve_intent".equals(card.action) && !"restore_context".equals(card.action)
-                && !"context_newer".equals(card.action) && !"next_stage".equals(card.action)
-                && !"previous_state".equals(card.action)) return;
-        final long generation = ++contextGeneration;
-        final long runtime = ++runtimePresentationGeneration;
-        clearContextHalo();
-        contextProvider.execute(card, currentContextState(), new CiContextProvider.Callback() {
-            @Override public void onSuccess(org.json.JSONObject payload) {
-                if (runtime == runtimePresentationGeneration && CiOverlayPhase.acceptsRuntimeReadback(overlayState.name()))
-                    handleContextActionPayload(payload, generation);
-            }
-            @Override public void onError(String error) {
-                if (runtime == runtimePresentationGeneration) showNoLink();
-            }
-            @Override public void onRuntimeState(org.json.JSONObject binding) {
-                if (runtime == runtimePresentationGeneration) handleRuntimeBinding(binding);
-            }
-        });
     }
 
     private void handleContextCardSwipe(CiContextCard card, String direction) {
@@ -1749,6 +1744,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void detachCiViews() {
+        fold("detach");
         clearWatchHalo();
         clearResultProjection();
         removeOverlay(activePoint);
@@ -1831,8 +1827,10 @@ public final class CiOverlayService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
+        int flags = android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+        builder.addAction(new Notification.Action.Builder(null, "Зупинити", android.app.PendingIntent.getService(this, 4,
+                new Intent(this, CiOverlayService.class).setAction(ACTION_STOP), flags)).build());
         if (CiOwnerSession.enabled()) {
-            int flags = android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT;
             builder.addAction(new Notification.Action.Builder(null, "Вхід власника", android.app.PendingIntent.getActivity(this, 0,
                     new Intent(this, CiSignInActivity.class), flags)).build());
             builder.addAction(new Notification.Action.Builder(null, "Повернути результат", android.app.PendingIntent.getService(this, 1,
@@ -1844,6 +1842,129 @@ public final class CiOverlayService extends Service {
                 .setSmallIcon(R.drawable.ci_notification)
                 .setOngoing(true)
                 .build();
+    }
+
+    private void unfold() {
+        folded = false;
+        android.util.Log.i("CiPointGesture", "tap unfold");
+        android.util.Log.i("CiPointFold", "unfolded");
+        honeycombBoard = currentBoard(-1, false);
+        ensureHoneycomb();
+        placeHoneycomb();
+        scheduleFoldIdle();
+    }
+
+    private void fold(String reason) {
+        if (honeycombView == null && folded && !"logo".equals(reason)) {
+            folded = true;
+            return;
+        }
+        boolean wasOpen = !folded || honeycombView != null;
+        folded = true;
+        cancelFoldIdle();
+        if (honeycombView != null && windowManager != null) {
+            try { windowManager.removeView(honeycombView); } catch (Exception ignored) { }
+        }
+        honeycombView = null;
+        honeycombParams = null;
+        if (wasOpen && reason != null && !"detach".equals(reason)) {
+            android.util.Log.i("CiPointGesture", "logo".equals(reason) ? "tap fold" : reason + " fold");
+            android.util.Log.i("CiPointFold", "folded " + reason);
+        }
+    }
+
+    private CiHoneycomb.Board currentBoard(int selected, boolean confirmed) {
+        java.util.Calendar calendar = java.util.Calendar.getInstance();
+        String now = new java.text.SimpleDateFormat("EEEE, d MMMM · HH:mm", java.util.Locale.forLanguageTag("uk-UA"))
+                .format(calendar.getTime()) + " · " + CiHoneycomb.period(calendar.get(java.util.Calendar.HOUR_OF_DAY));
+        String hint = "";
+        String source = "clock";
+        if (CiScreenSense.enabled(this) && !CiScreenSense.snippet().isEmpty()) {
+            hint = CiScreenSense.snippet();
+            source = "screen";
+        }
+        return CiHoneycomb.present(honeycombRotation, selected, confirmed, now, hint, source);
+    }
+
+    private void ensureHoneycomb() {
+        if (honeycombView != null || windowManager == null) return;
+        honeycombView = new CiHoneycombView(this);
+        honeycombView.setListener(new CiHoneycombView.Listener() {
+            @Override public void onSelect(int index) {
+                if (CiHoneycomb.tapExecutes()) return;
+                honeycombBoard = CiHoneycomb.select(honeycombBoard == null ? currentBoard(-1, false) : honeycombBoard, index);
+                android.util.Log.i("CiPointGesture", "cell " + honeycombBoard.ring[index].label);
+                placeHoneycomb();
+                scheduleFoldIdle();
+            }
+            @Override public void onConfirm() {
+                if (honeycombBoard == null || honeycombBoard.selected < 0) return;
+                honeycombBoard = CiHoneycomb.confirm(honeycombBoard);
+                android.util.Log.i("CiPointGesture", "confirm " + honeycombBoard.ring[honeycombBoard.selected].label);
+                placeHoneycomb();
+                scheduleFoldIdle();
+            }
+            @Override public void onCancel() {
+                honeycombBoard = currentBoard(-1, false);
+                placeHoneycomb();
+                scheduleFoldIdle();
+            }
+            @Override public void onFold(String reason) { fold(reason); }
+        });
+        honeycombParams = overlayParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                0,
+                0,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        );
+        windowManager.addView(honeycombView, honeycombParams);
+        raisePointAboveHoneycomb();
+    }
+
+    private void placeHoneycomb() {
+        if (honeycombView == null || pointParams == null) return;
+        float ax = pointParams.x + pointSize / 2f;
+        float ay = pointParams.y + pointSize / 2f;
+        honeycombView.setBoard(honeycombBoard, ax, ay);
+        honeycombView.requestFocus();
+    }
+
+    private void raisePointAboveHoneycomb() {
+        if (windowManager == null) return;
+        try {
+            if (activePoint != null) {
+                windowManager.removeView(activePoint);
+                windowManager.addView(activePoint, pointParams);
+            }
+            if (ciLogo != null) {
+                windowManager.removeView(ciLogo);
+                windowManager.addView(ciLogo, logoParams);
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void rotateHoneycomb(String direction, String semantic) {
+        honeycombRotation = CiHoneycomb.rotate(honeycombRotation, direction);
+        String facet = CiLocalContextEngine.facet(semantic);
+        android.util.Log.i("CiPointGesture", "rotate " + direction + " " + facet);
+        if (!folded && honeycombView != null) {
+            honeycombBoard = currentBoard(-1, false);
+            placeHoneycomb();
+            scheduleFoldIdle();
+        }
+    }
+
+    private void scheduleFoldIdle() {
+        cancelFoldIdle();
+        foldIdle = () -> fold("idle");
+        if (handler != null) handler.postDelayed(foldIdle, FOLD_IDLE_MS);
+    }
+
+    private void cancelFoldIdle() {
+        if (foldIdle != null && handler != null) handler.removeCallbacks(foldIdle);
+        foldIdle = null;
     }
 
     private int dp(int value) {

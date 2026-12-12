@@ -38,13 +38,11 @@ public final class CiPointGestureTest {
     }
 
     @Test public void tapsFollowTheAcceptedCanon() {
-        assertEquals("authorize", CiGestureRouter.tapMeaning(1));
+        assertEquals("unfold", CiGestureRouter.tapMeaning(1));
         assertEquals("clock", CiGestureRouter.tapMeaning(2));
         assertEquals("cimeika", CiGestureRouter.tapMeaning(3));
-        assertTrue(CiGestureRouter.authorizes(1, true));
-        assertFalse(CiGestureRouter.authorizes(1, false));
-        assertFalse(CiGestureRouter.authorizes(2, true));
-        assertFalse(CiGestureRouter.authorizes(3, true));
+        assertFalse(CiGestureRouter.authorizes(1, true));
+        assertFalse(CiHoneycomb.tapExecutes());
     }
 
     @Test public void slowSwipeIsNotDroppedBetweenTapAndSwipe() {

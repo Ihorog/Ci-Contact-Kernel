@@ -18,12 +18,16 @@ Ci Runtime, not a set of pages or modules.
 Ci Point:
 Passive -> Context -> Confirm -> Result
 
-Gesture canon (manifest amendment 1.7, CI-DEP-009/010):
-- one tap -> authorize the selected verified action; no action when nothing is verified and linked
+Gesture canon (personal Ci, contract 17, replaces amendment 1.7 tap-authorizes):
+- folded: only the Ci logo, state kept; one tap unfolds to the same place
+- unfolded: a glass honeycomb over the current screen; one tap on a cell only selects it
+- «Підтвердити» executes the selected cell; a single tap never executes
 - two taps -> show or hide the clock and field
-- three taps -> open the Cimeika web space
-- hold -> spoken or typed conversation with Ci
-- swipes open context only and never authorize:
+- three taps -> open Cimeika, falling back to the Ci GPT link until a page URL is set
+- hold on the logo -> voice entry; it does not hide the point
+- notification «Зупинити» fully disables the point
+- pinch, tap outside, Back, idle about 12 seconds, or a tap on the logo folds back
+- swipes rotate the honeycomb and never authorize:
   - left -> parts and dependencies
   - right -> development and next steps
   - up -> what is established (Є)

@@ -4,7 +4,7 @@ set -euo pipefail
 APK="${CI_POINT_APK:-android/ci-point/app/build/outputs/apk/release/app-release.apk}"
 PACKAGE="ua.cimeika.ci"
 ACTIVITY="ua.cimeika.cipoint.MainActivity"
-EXPECTED_VERSION="${CI_POINT_VERSION:-0.8.0}"
+EXPECTED_VERSION="${CI_POINT_VERSION:-0.9.0}"
 
 test -f "$APK"
 adb install -r "$APK"
@@ -62,10 +62,10 @@ adb shell input tap "$X" "$Y"
 GESTURE_LOG=""
 for _ in $(seq 1 30); do
   GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
-  [[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 1 ]] && break
+  [[ "$(grep -c 'tap unfold' <<< "$GESTURE_LOG")" == 1 ]] && break
   sleep 1
 done
-[[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 1 ]] || {
+[[ "$(grep -c 'tap unfold' <<< "$GESTURE_LOG")" == 1 ]] || {
   echo "One tap must not authorize when nothing is verified"
   printf '%s\n' "$GESTURE_LOG"
   exit 1
@@ -76,10 +76,10 @@ echo "CI_POINT_SINGLE_TAP=PASS"
 adb shell input swipe "$X" "$Y" "$((X + SHORT_PX))" "$Y" 160
 for _ in $(seq 1 30); do
   GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
-  [[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 2 ]] && break
+  [[ "$(grep -c 'tap fold' <<< "$GESTURE_LOG")" == 1 ]] && break
   sleep 1
 done
-[[ "$(grep -c 'tap none' <<< "$GESTURE_LOG")" == 2 ]] || {
+[[ "$(grep -c 'tap fold' <<< "$GESTURE_LOG")" == 1 ]] || {
   echo "Short move was dropped instead of registering as a tap"
   printf '%s\n' "$GESTURE_LOG"
   exit 1

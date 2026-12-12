@@ -33,24 +33,29 @@ final class CiLocalContextEngine {
 
         JSONArray cards = new JSONArray();
         String mode = gesture == null ? "materialize_context" : gesture;
+        String facet = facet(mode);
 
-        String label = "";
-        switch (mode) {
-            case "context_parts": label = "Складові й залежності"; break;
-            case "context_next": label = "Наступні кроки"; break;
-            case "context_established": label = "Що встановлено"; break;
-            case "context_potential": label = "Можливості й передумови"; break;
-        }
-        if (!label.isEmpty()) {
-            boolean predicted = "context_next".equals(mode) || "context_potential".equals(mode);
-            cards.put(card(mode, label, label + ": " + current, predicted ? "predicted" : "actual",
-                    0.95d, "resolve_intent", "device"));
-            if ("context_established".equals(mode) || "context_parts".equals(mode)) addPast(cards, ranked, 0);
-        } else if ("context_older".equals(mode) || "previous_state".equals(mode)) {
+        if ("parts".equals(facet)) {
+            addLabeled(cards, "local-parts", "Складові й залежності", current, "actual");
+            addPast(cards, ranked, 0);
+            addCurrent(cards, current);
+        } else if ("next".equals(facet)) {
+            addLabeled(cards, "local-next-steps", "Наступні кроки", current, "predicted");
+            addContinuation(cards, current);
+            addCurrent(cards, current);
+        } else if ("established".equals(facet)) {
+            addLabeled(cards, "local-established", "Що встановлено", current, "actual");
+            addCurrent(cards, current);
+            addPast(cards, ranked, 0);
+        } else if ("potential".equals(facet)) {
+            addLabeled(cards, "local-potential", "Можливості й передумови", current, "predicted");
+            addContinuation(cards, current);
+            addPast(cards, ranked, 0);
+        } else if ("older".equals(facet)) {
             addPast(cards, ranked, 0);
             addPast(cards, ranked, 1);
             addCurrent(cards, current);
-        } else if ("context_newer".equals(mode) || "next_stage".equals(mode)) {
+        } else if ("newer".equals(facet)) {
             addContinuation(cards, current);
             addCurrent(cards, current);
             addPast(cards, ranked, 0);
@@ -69,6 +74,7 @@ final class CiLocalContextEngine {
             payload.put("processor", "ci-local-context-engine");
             payload.put("cards", cards);
             payload.put("history_depth", history.length());
+            payload.put("facet", facet);
             payload.put("protocol", "ci-local-context-v2");
         } catch (Exception ignored) { }
         return payload;
@@ -164,6 +170,21 @@ final class CiLocalContextEngine {
             if (token.length() >= 3) out.add(token);
         }
         return out;
+    }
+
+    static String facet(String gesture) {
+        if ("context_parts".equals(gesture)) return "parts";
+        if ("context_next".equals(gesture)) return "next";
+        if ("context_established".equals(gesture)) return "established";
+        if ("context_potential".equals(gesture)) return "potential";
+        if ("context_older".equals(gesture) || "previous_state".equals(gesture)) return "older";
+        if ("context_newer".equals(gesture) || "next_stage".equals(gesture)) return "newer";
+        return "current";
+    }
+
+    private void addLabeled(JSONArray cards, String id, String label, String intent, String state) {
+        if (cards.length() >= MAX_CARDS) return;
+        cards.put(card(id, label, intent, state, 0.9d, "resolve_intent", "device"));
     }
 
     private void addCurrent(JSONArray cards, String current) {

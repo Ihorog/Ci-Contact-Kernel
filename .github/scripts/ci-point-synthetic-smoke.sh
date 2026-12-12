@@ -2,7 +2,10 @@
 set -euo pipefail
 
 APK=android/ci-point/app/build/outputs/apk/synthetic/app-synthetic.apk
-PACKAGE=ua.cimeika.ci.click17.synthetic
+AAPT="$(find "${ANDROID_HOME}/build-tools" -name aapt -type f | sort | tail -1)"
+PACKAGE="$("$AAPT" dump badging "$APK" | sed -n "s/package: name='\([^']*\)'.*/\1/p" | head -1)"
+test -n "$PACKAGE"
+echo "CI_SYNTHETIC_PACKAGE=$PACKAGE"
 ACTIVITY=ua.cimeika.cipoint.MainActivity
 CI_SYNTHETIC_DIR="$(mktemp -d)"
 export CI_SYNTHETIC_DIR

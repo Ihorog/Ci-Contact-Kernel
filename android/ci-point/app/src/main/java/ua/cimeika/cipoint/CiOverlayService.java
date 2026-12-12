@@ -32,6 +32,7 @@ public final class CiOverlayService extends Service {
     static final String ACTION_WEB_RETURN = "ua.cimeika.cipoint.WEB_RETURN";
     public static final String ACTION_SHOW = "ua.cimeika.cipoint.SHOW";
     public static final String ACTION_HIDE = "ua.cimeika.cipoint.HIDE";
+    public static final String ACTION_INSTALL_UPDATE = "ua.cimeika.cipoint.INSTALL_UPDATE";
     public static final String ACTION_CI_CLICK = "ua.cimeika.ci.action.CLICK";
     public static final String ACTION_CI_GESTURE = "ua.cimeika.ci.action.GESTURE";
     public static final String ACTION_CI_RESULT = "ua.cimeika.ci.action.RESULT";
@@ -252,6 +253,10 @@ public final class CiOverlayService extends Service {
         }
         if (activePoint == null && Settings.canDrawOverlays(this)) {
             attachCi();
+        }
+        if (ACTION_INSTALL_UPDATE.equals(action)) {
+            if (updateManager != null) updateManager.installReady();
+            return START_STICKY;
         }
         if (ACTION_OWNER_RETURN.equals(action)) {
             resumeOwnerReturn();

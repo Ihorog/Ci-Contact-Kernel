@@ -3,12 +3,10 @@ package ua.cimeika.cipoint;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 
 import androidx.core.content.FileProvider;
 
@@ -61,6 +59,7 @@ final class CiUpdateManager {
             ready = cached != null;
             if (cached != null && !closed) deliverReady(cached);
         });
+        CiUpdateScheduler.schedule(context);
         checkNow();
         periodicCheck = new Runnable() {
             @Override public void run() {
@@ -73,7 +72,14 @@ final class CiUpdateManager {
     }
 
     void checkNow() {
-        if (closed) return;
+        checkNow(null);
+    }
+
+    void checkNow(Runnable done) {
+        if (closed) {
+            if (done != null) done.run();
+            return;
+        }
         executor.execute(() -> {
             try {
                 JSONObject release = getJson(LATEST_RELEASE);
@@ -88,6 +94,8 @@ final class CiUpdateManager {
                 deliverReady(update);
             } catch (Exception exc) {
                 deliverState("update_check_failed", evidence("error", exc.getClass().getSimpleName()));
+            } finally {
+                if (done != null) done.run();
             }
         });
     }
@@ -115,14 +123,11 @@ final class CiUpdateManager {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && !context.getPackageManager().canRequestPackageInstalls()) {
-            Intent settings = new Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + context.getPackageName())
-            );
-            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            context.startActivity(settings);
+            Intent gate = new Intent(context, CiInstallPermissionActivity.class);
+            gate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            context.startActivity(gate);
             deliverState("install_permission_required", new JSONObject());
-            return true;
+            return false;
         }
 
         executor.execute(() -> {

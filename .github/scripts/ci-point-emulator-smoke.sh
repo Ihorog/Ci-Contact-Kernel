@@ -4,7 +4,7 @@ set -euo pipefail
 APK="${CI_POINT_APK:-android/ci-point/app/build/outputs/apk/release/app-release.apk}"
 PACKAGE="ua.cimeika.ci"
 ACTIVITY="ua.cimeika.cipoint.MainActivity"
-EXPECTED_VERSION="${CI_POINT_VERSION:-0.7.2}"
+EXPECTED_VERSION="${CI_POINT_VERSION:-0.8.0}"
 
 test -f "$APK"
 adb install -r "$APK"
@@ -95,6 +95,8 @@ sleep 0.2
 adb shell input tap "$X" "$Y"
 sleep 0.2
 adb shell input tap "$X" "$Y"
+sleep 1
+adb shell input keyevent KEYCODE_HOME
 sleep 1
 
 adb shell input swipe "$X" "$Y" "$((X - SWIPE_PX))" "$Y" 180

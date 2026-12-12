@@ -1,5 +1,7 @@
 'use strict';
 
+const { isNativeContactCandidate } = require('./registry');
+
 /**
  * Ci+ Control Plane Policy Gate
  *
@@ -70,6 +72,15 @@ function evaluatePolicy(unit, action, context = {}) {
       decision: POLICY_DECISION.BLOCKED,
       reason: 'Unit not found in registry.',
       approvalClass: null,
+      requiresApproval: false,
+    };
+  }
+
+  if (isNativeContactCandidate(unit) && !['status_read', 'list', 'inspect'].includes(action)) {
+    return {
+      decision: POLICY_DECISION.BLOCKED,
+      reason: 'Native contact candidate requires independent verification; generic operations are blocked.',
+      approvalClass: APPROVAL_CLASS.READ_ONLY,
       requiresApproval: false,
     };
   }

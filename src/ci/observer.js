@@ -1,5 +1,7 @@
 'use strict';
 
+const { isNativeContactCandidate } = require('./registry');
+
 /**
  * Ci+ Control Plane Observer
  *
@@ -69,6 +71,13 @@ class ControlPlaneObserver {
     const unit = this._registry.get(unitId);
     if (!unit) {
       return { error: `Unit not found: ${unitId}` };
+    }
+
+    if (isNativeContactCandidate(unit)) {
+      const obs = buildObservation(unitId, unit.provider, 'UNVERIFIED',
+        { reason: 'independent_native_contact_verification_required' });
+      this._observations.push(obs);
+      return obs;
     }
 
     const adapter = this._adapters.get(unit.provider);

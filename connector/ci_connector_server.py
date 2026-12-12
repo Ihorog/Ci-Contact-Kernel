@@ -3,6 +3,8 @@ import base64, hashlib, json, os, secrets, sqlite3, sys, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+from urllib.error import HTTPError, URLError
 
 PORT=int(os.getenv('CI_CONNECTOR_PORT','8796'))
 BASE_URL=os.getenv('CI_CONNECTOR_BASE_URL','https://mcp-http.cimeika.com.ua').rstrip('/')
@@ -46,6 +48,7 @@ TOOLS=[
  tooldef('ci_plan','План Ci','Resolve intent into a low-risk semantic Ci plan without external execution.',{'type':'object','properties':{'intent':{'type':'string'},'target':{'type':'string'}},'required':['intent']},scope='act',read_only=False),
  tooldef('ci_action','Безпечна дія Ci','Execute only an allowlisted low-risk action: refresh or verify.',{'type':'object','properties':{'action':{'type':'string','enum':['refresh','verify']},'target':{'type':'string'}},'required':['action']},scope='act',read_only=False),
  tooldef('ci_memory_append','Запис пам’яті Ci','Append durable Ci context; sensitive material is rejected.',{'type':'object','properties':{'content':{},'refs':{'type':'array','items':{'type':'string'}},'provenance':{'type':'string'}},'required':['content']},scope='act',read_only=False),
+ tooldef('ci_register_native_contact','Реєстрація контакту Ci','Submit an existing operator-native declaration as an inactive candidate. Requires an explicit server-side binding for the authenticated OAuth client, original task and memory reference. Does not verify, activate or execute the operator.',{'type':'object','properties':{'taskId':{'type':'string'},'signalId':{'type':'string'},'memoryId':{'type':'integer','minimum':1},'declaration':{'type':'object'}},'required':['taskId','signalId','memoryId','declaration'],'additionalProperties':False},scope='act',read_only=False),
  tooldef('ci_operator_status','Стан Ci Operator','Get the live Orange operator node, registry, acceptance and executor status.',{'type':'object','properties':{}}),
  tooldef('ci_resource_audit','Аудит власних ресурсів','Return the verified personal digital resource passport: authority, trust classification, evidence freshness, allowed operations and blockers.',{'type':'object','properties':{'target':{'type':'string'}}}),
  tooldef('ci_resolve','Маршрут Ci','Resolve a user intent to the canonical Ci coordinate and safest available executor route.',{'type':'object','properties':{'intent':{'type':'string'},'target':{'type':'string'}},'required':['intent']}),
@@ -88,7 +91,48 @@ def token_info(header):
 def has_scope(info,scope):
     return bool(info) and scope in (info.get('scope') or '').split()
 
-def call_tool(name,args):
+class _NoNativeContactRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def native_contact_enabled():
+    return os.getenv('CI_NATIVE_CONTACT_ENABLED','').lower() == 'true' and bool(os.getenv('CI_MAINTAINER_TOKEN',''))
+
+def register_native_contact(args, info):
+    # The authenticated token record, not arguments, determines client identity.
+    if not has_scope(info, 'ci:act') or not info.get('client_id') or info.get('resource') != BASE_URL or not isinstance(info.get('expires'), int) or info['expires'] <= int(time.time()):
+        return {'ok':False,'error':'native_contact_unauthorized'}
+    if not native_contact_enabled():
+        return {'ok':False,'error':'native_contact_runtime_not_configured'}
+    if not isinstance(args, dict) or set(args) != {'taskId','signalId','memoryId','declaration'}:
+        return {'ok':False,'error':'invalid_native_contact_request'}
+    payload={'oauthClientId':info['client_id'],'oauthExpiresAt':info['expires'],'request':args}
+    raw=json.dumps(payload,separators=(',',':')).encode()
+    if len(raw)>32768:
+        return {'ok':False,'error':'native_contact_request_too_large'}
+    # Existing local runtime/maintainer boundary; no external URL, redirect,
+    # provider token, or caller-controlled target is accepted.
+    request=Request('http://127.0.0.1:3000/ci/maintainer/native-contact',data=raw,
+        headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['CI_MAINTAINER_TOKEN']},method='POST')
+    try:
+        with build_opener(ProxyHandler({}), _NoNativeContactRedirect()).open(request,timeout=8) as response:
+            result=json.loads(response.read(32769))
+            if not isinstance(result,dict) or result.get('ok') is not True or result.get('state')!='CANDIDATE' or result.get('eligible') is not False or result.get('taskId')!=args['taskId'] or result.get('signalId')!=args['signalId']:
+                return {'ok':False,'error':'native_contact_receipt_unconfirmed'}
+            return result
+    except HTTPError as error:
+        try:
+            body=json.loads(error.read(32769))
+            reason=body.get('error') if isinstance(body,dict) else None
+        except Exception:
+            reason=None
+        allowed={'native_contact_binding_missing','native_contact_operation_mismatch','native_contact_task_unavailable','native_contact_runtime_not_configured','native_contact_journal_unavailable','native_contact_conflict','invalid_native_contact_request','native_contact_declaration_rejected'}
+        return {'ok':False,'error':reason if reason in allowed else 'native_contact_runtime_rejected','httpStatus':error.code}
+    except (URLError, OSError, ValueError, TypeError):
+        return {'ok':False,'error':'native_contact_receipt_unconfirmed'}
+
+def call_tool(name,args,auth_info=None):
+    if name=='ci_register_native_contact': return register_native_contact(args,auth_info)
     if name=='search': return ci_unit.search(args.get('query',''),args.get('limit',20))
     if name=='fetch': return ci_unified.ci_get(args.get('id',''))
     if name=='ci_structure': return ci_unified.ci_structure(args.get('scope','home'),args.get('depth',2),args.get('include_history',False))
@@ -128,7 +172,7 @@ def call_tool(name,args):
     return {'ok':False,'error':'unknown_tool'}
 
 def required_scope(name):
-    return 'ci:act' if name in {'ci_plan','ci_action','ci_memory_append','ci_dispatch','ci_operator_update','ci_operator_release','ci_vault_write'} else 'ci:read'
+    return 'ci:act' if name in {'ci_plan','ci_action','ci_memory_append','ci_register_native_contact','ci_dispatch','ci_operator_update','ci_operator_release','ci_vault_write'} else 'ci:read'
 
 
 PENDING={}
@@ -218,7 +262,7 @@ class H(BaseHTTPRequestHandler):
             if method=='notifications/initialized':
                 self.send_response(204); self.end_headers(); return
             if method=='tools/list':
-                return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{'tools':TOOLS}})
+                return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{'tools':[t for t in TOOLS if t['name']!='ci_register_native_contact' or native_contact_enabled()]}})
             if method=='tools/call':
                 params=b.get('params') or {}; name=params.get('name',''); args=params.get('arguments') or {}
                 scope=required_scope(name); info=token_info(self.headers.get('Authorization',''))
@@ -226,9 +270,9 @@ class H(BaseHTTPRequestHandler):
                     challenge=f'Bearer resource_metadata="{BASE_URL}/.well-known/oauth-protected-resource", scope="{scope}", error="insufficient_scope", error_description="Ci authorization required"'
                     return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':'Потрібна авторизація Ci Connector.'}],'isError':True,'_meta':{'mcp/www_authenticate':[challenge]}}})
                 try:
-                    res=call_tool(name,args)
+                    res=call_tool(name,args,info)
                     text=json.dumps(res,ensure_ascii=False,default=str)
-                    return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':text}],'structuredContent':res}})
+                    return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':text}],'structuredContent':res,**({'isError':True} if name=='ci_register_native_contact' and res.get('ok') is not True else {})}})
                 except Exception as e:
                     return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{'content':[{'type':'text','text':'Ci tool error: '+str(e)}],'isError':True}})
             return self.send_json(200,{'jsonrpc':'2.0','id':mid,'result':{}})

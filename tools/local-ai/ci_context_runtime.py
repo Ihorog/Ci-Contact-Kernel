@@ -13,6 +13,7 @@ routing{taskType,capability,environment,action},
 execution{mode,requiresConfirmation,status},evolution{onSuccess,onFailure}.
 taskType: compute|api_call|data_processing|file_operation|persona_transformation|integration|monitoring|deployment.
 environment — лише внутрішній виконавчий контекст, за замовчуванням system.
+Для явно потрібного введення розгорнутої текстової відповіді в поточній дії використовуй request_web_input.
 action за замовчуванням resolve_intent. Не створюй меню або назви модулів як навігацію."""
 
 RUNTIME_CONTEXT_FIELDS = (
@@ -130,6 +131,16 @@ def _current_intent(payload):
 
 def _navigation_cards(gesture, current):
     current = current or "Продовжити поточний контекст"
+    directions = {
+        "context_parts": ("Складові й залежності", "actual"),
+        "context_next": ("Наступні кроки", "predicted"),
+        "context_established": ("Що встановлено", "actual"),
+        "context_potential": ("Можливості й передумови", "predicted"),
+    }
+    if gesture in directions:
+        label, state = directions[gesture]
+        return [make_card(label, f"{label}: {current}", state, 0.95,
+                          capability=gesture, action="resolve_intent")]
     if gesture in {"context_newer", "next_stage"}:
         action = "next_stage" if gesture == "next_stage" else "context_newer"
         capability = "context_next_stage" if gesture == "next_stage" else "context_newer"
@@ -285,6 +296,16 @@ def execute_context_card(payload, process_intent, finalize_result, resolver):
             "requires_confirmation": True,
             "processor": "context-card",
         }, context)
+    elif action == "request_web_input" and "web_return" in payload:
+        reply = payload["web_return"]
+        operation = payload.get("operation_id")
+        if not isinstance(reply, dict) or not operation or reply.get("operation_id") != operation:
+            raise ValueError("operation_mismatch")
+        text = reply.get("user_input")
+        if not isinstance(text, str) or not 0 < len(text.strip()) <= 2048:
+            raise ValueError("invalid_input")
+        result = process_intent(intent + "\n" + text.strip(), {**context, "operation_id": operation})
+        result["operation_id"] = operation
     elif action == "resolve_intent":
         result = process_intent(intent, context)
     else:
@@ -297,6 +318,8 @@ def execute_context_card(payload, process_intent, finalize_result, resolver):
             "processor": "context-card",
         }, context)
 
+    if action == "request_web_input" and "web_return" not in payload and not execution.get("requiresConfirmation") and not result.get("requires_confirmation"):
+        result["projection"] = {"surface": "web", "input": "text", "message": "Введіть відповідь для цієї дії."}
     result["selected_card_id"] = card.get("id")
     next_context = dict(context)
     next_context["last_result"] = result

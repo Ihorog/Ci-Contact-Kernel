@@ -101,6 +101,7 @@ final class CiEndpointConfig {
     }
 
     private static boolean isAllowedLanHost(String host) {
-        return CURRENT_CLEAR_TEXT_LAN_HOST.equalsIgnoreCase(host);
+        return CURRENT_CLEAR_TEXT_LAN_HOST.equalsIgnoreCase(host)
+                || (BuildConfig.CI_SYNTHETIC_TEST && "127.0.0.1".equals(host));
     }
 }

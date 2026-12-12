@@ -192,7 +192,8 @@ class CiOrchestrator {
     const approvalPolicy = input.approvalPolicy || null;
 
     const task = {
-      id: nextId(),
+      // A receipt has the same identity on cold starts and independent replicas.
+      id: source === 'ci-point-receipt' ? 'receipt-' + input.signalId : nextId(),
       createdAt: timestamp,
       updatedAt: timestamp,
       source,

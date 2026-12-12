@@ -44,6 +44,7 @@ final class CiWatchHalo {
     private int screenWidth;
     private int screenHeight;
     private Runnable ticker;
+    private boolean clockVisible = true;
 
     CiWatchHalo(Context context, WindowManager windowManager) {
         this.context = context.getApplicationContext();
@@ -84,6 +85,7 @@ final class CiWatchHalo {
             view.setAlpha(1f);
         }
         view.setPointSize(pointSize);
+        view.setClockVisible(clockVisible);
         view.setState(STATE_IDLE);
         startTicker();
     }
@@ -103,6 +105,11 @@ final class CiWatchHalo {
     void setVoiceState(String state) {
         if (view == null) return;
         view.setState(state == null ? STATE_IDLE : state);
+    }
+
+    void setClockVisible(boolean visible) {
+        clockVisible = visible;
+        if (view != null) view.setClockVisible(visible);
     }
 
     void confirmed() {
@@ -188,6 +195,7 @@ final class CiWatchHalo {
 
         private int pointSize;
         private String state = STATE_IDLE;
+        private boolean clockVisible = true;
         private float anchorCenterX;
         private float anchorCenterY;
 
@@ -229,6 +237,11 @@ final class CiWatchHalo {
 
         void setPointSize(int size) {
             pointSize = size;
+            invalidate();
+        }
+
+        void setClockVisible(boolean visible) {
+            clockVisible = visible;
             invalidate();
         }
 
@@ -275,7 +288,7 @@ final class CiWatchHalo {
             timePaint.setColor(text);
             datePaint.setColor(Color.argb(night ? 205 : 190, Color.red(text), Color.green(text), Color.blue(text)));
 
-            if (pipRadius > innerRadius + dpF(2f)) {
+            if (clockVisible && pipRadius > innerRadius + dpF(2f)) {
                 drawPips(canvas, cx, cy, pipRadius);
             }
 
@@ -286,7 +299,7 @@ final class CiWatchHalo {
             float minute = now.get(Calendar.MINUTE) + second / 60f;
             float hour = (now.get(Calendar.HOUR) % 12) + minute / 60f;
 
-            if (hourLength > innerRadius) {
+            if (clockVisible && hourLength > innerRadius) {
                 drawHand(canvas, cx, cy, hour * 30f, innerRadius, hourLength, hourPaint);
                 drawHand(canvas, cx, cy, minute * 6f, innerRadius, minuteLength, minutePaint);
                 drawHand(canvas, cx, cy, second * 6f, innerRadius, secondLength, secondPaint);
@@ -315,8 +328,10 @@ final class CiWatchHalo {
             );
             float dateY = Math.min(timeY + dpF(21f), getHeight() - dpF(8f));
 
-            canvas.drawText(timeText, timeX, timeY, timePaint);
-            canvas.drawText(dateText, timeX, dateY, datePaint);
+            if (clockVisible) {
+                canvas.drawText(timeText, timeX, timeY, timePaint);
+                canvas.drawText(dateText, timeX, dateY, datePaint);
+            }
 
             drawVoiceState(canvas, cx, cy, pointRadius, blue, rose, text);
         }

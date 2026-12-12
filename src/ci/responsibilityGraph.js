@@ -25,7 +25,7 @@
  * External writes are NEVER executed without explicit approvalId.
  */
 
-const { ControlPlaneRegistry } = require('./registry');
+const { ControlPlaneRegistry, isNativeContactCandidate } = require('./registry');
 const { ControlPlaneObserver } = require('./observer');
 const { ControlPlaneReconciler, RELATIONSHIP_TYPES } = require('./reconciler');
 const { evaluatePolicy, buildApprovalRequest, POLICY_DECISION } = require('./policy');
@@ -193,6 +193,13 @@ class ResponsibilityGraph {
     const unit = this.registry.get(unitId);
     if (!unit) {
       return { applied: false, error: `Unit not found: ${unitId}` };
+    }
+
+    if (isNativeContactCandidate(unit)) {
+      this.audit.record(AUDIT_EVENT_TYPES.ACTION_BLOCKED, unitId, {
+        action, approvalId, reason: 'independent_native_contact_verification_required',
+      });
+      return { applied: false, error: 'Native contact candidate is not eligible for generic execution.' };
     }
 
     let result;

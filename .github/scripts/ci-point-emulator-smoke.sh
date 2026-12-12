@@ -4,10 +4,14 @@ set -euo pipefail
 APK="${CI_POINT_APK:-android/ci-point/app/build/outputs/apk/release/app-release.apk}"
 PACKAGE="ua.cimeika.ci"
 ACTIVITY="ua.cimeika.cipoint.MainActivity"
-EXPECTED_VERSION="${CI_POINT_VERSION:-0.7.1}"
+EXPECTED_VERSION="${CI_POINT_VERSION:-0.7.2}"
 
 test -f "$APK"
 adb install -r "$APK"
+if adb shell pm path ua.cimeika.ci.click17 | grep -q '^package:'; then
+  PACKAGE="ua.cimeika.ci.click17"
+fi
+echo "CI_POINT_PACKAGE=$PACKAGE"
 adb shell pm grant "$PACKAGE" android.permission.RECORD_AUDIO
 adb shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS
 adb shell appops set "$PACKAGE" SYSTEM_ALERT_WINDOW allow
@@ -43,6 +47,84 @@ adb shell input keyevent KEYCODE_HOME
 sleep 2
 SERVICE_DUMP="$(adb shell dumpsys activity services "$PACKAGE")"
 [[ "$SERVICE_DUMP" == *"CiOverlayService"* ]]
+
+# Fresh install uses the default 72% / 62% anchor. Exercise the real touch listener.
+SIZE="$(adb shell wm size | tail -1 | tr -d '\r' | awk '{print $NF}')"
+WIDTH="${SIZE%x*}"
+HEIGHT="${SIZE#*x}"
+X="$((WIDTH * 72 / 100))"
+Y="$((HEIGHT * 62 / 100))"
+DENSITY="$(adb shell wm density | tr -d '\r' | awk 'END {print $NF}')"
+SHORT_PX="$((16 * DENSITY / 160))"
+SWIPE_PX="$((96 * DENSITY / 160))"
+
+adb shell input tap "$X" "$Y"
+CONTACT_LOG=""
+for _ in $(seq 1 60); do
+  CONTACT_LOG="$(adb logcat -d -s CiPointContact:I)"
+  if [[ "$CONTACT_LOG" == *"no-link"* ]]; then break; fi
+  sleep 1
+done
+[[ "$(grep -c no-link <<< "$CONTACT_LOG")" == 1 ]] || {
+  echo "Expected one honest no-link from one logo tap"
+  printf '%s\n' "$CONTACT_LOG"
+  exit 1
+}
+echo "CI_POINT_SINGLE_TAP=PASS"
+echo "CI_POINT_TAP_NO_LINK=PASS"
+
+# A move inside the old tap/swipe gap is a tap, not a dropped gesture.
+adb shell input swipe "$X" "$Y" "$((X + SHORT_PX))" "$Y" 160
+for _ in $(seq 1 30); do
+  CONTACT_LOG="$(adb logcat -d -s CiPointContact:I)"
+  [[ "$(grep -c no-link <<< "$CONTACT_LOG")" == 2 ]] && break
+  sleep 1
+done
+[[ "$(grep -c no-link <<< "$CONTACT_LOG")" == 2 ]] || {
+  echo "Short move was dropped instead of contacting"
+  printf '%s\n' "$CONTACT_LOG"
+  exit 1
+}
+echo "CI_POINT_GESTURE_DEAD_ZONE=PASS"
+
+adb shell input swipe "$X" "$Y" "$((X - SWIPE_PX))" "$Y" 180
+adb shell input swipe "$X" "$Y" "$X" "$((Y - SWIPE_PX))" 180
+adb shell input swipe "$X" "$Y" "$((X + SWIPE_PX))" "$Y" 180
+adb shell input swipe "$X" "$Y" "$X" "$Y" 800
+adb shell input swipe "$X" "$Y" "$X" "$((Y + SWIPE_PX))" 180
+adb shell input motionevent DOWN "$X" "$Y"
+sleep 1
+adb shell input motionevent MOVE 8 "$Y"
+adb shell input motionevent UP 8 "$Y"
+
+GESTURE_LOG=""
+for _ in $(seq 1 20); do
+  GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
+  if [[ "$GESTURE_LOG" == *"swipe left context_newer"* \
+     && "$GESTURE_LOG" == *"swipe up voice_activate"* \
+     && "$GESTURE_LOG" == *"swipe down materialize_context"* \
+     && "$GESTURE_LOG" == *"swipe right context_older"* \
+     && "$GESTURE_LOG" == *"hold"* \
+     && "$GESTURE_LOG" == *"drag left"* ]]; then
+    break
+  fi
+  sleep 1
+done
+for expected in \
+  "swipe left context_newer" \
+  "swipe up voice_activate" \
+  "swipe down materialize_context" \
+  "swipe right context_older" \
+  "hold" \
+  "drag left"
+do
+  if [[ "$GESTURE_LOG" != *"$expected"* ]]; then
+    echo "Missing gesture trace: $expected"
+    printf '%s\n' "$GESTURE_LOG"
+    exit 1
+  fi
+  echo "CI_POINT_GESTURE_OK $expected"
+done
 
 adb shell am start -W -a android.settings.SETTINGS
 sleep 2

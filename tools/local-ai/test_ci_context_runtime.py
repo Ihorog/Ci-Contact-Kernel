@@ -62,6 +62,20 @@ class ContextRuntimeTest(unittest.TestCase):
         self.assertTrue(context["verified_resources"]["server_authoritative"])
         self.assertEqual(context["source"], "ci-android-overlay")
 
+    def test_web_input_keeps_card_and_respects_confirmation(self):
+        for confirmation in (False, True):
+            card = normalize_card({"id": "draft", "context": {"intent": "Доповнити опис"},
+                                   "routing": {"action": "request_web_input"},
+                                   "execution": {"requiresConfirmation": confirmation}})
+            result, _ = execute_context_card({"card": card}, None, lambda r, _: r, lambda _: [])
+            self.assertEqual(result["selected_card_id"], "draft")
+            self.assertEqual(result["query"], "Доповнити опис")
+            self.assertEqual(result["requires_confirmation"], confirmation)
+            if confirmation:
+                self.assertNotIn("projection", result)
+            else:
+                self.assertEqual(result["projection"]["input"], "text")
+
     def test_action_evolves_to_next_cards(self):
         card = fallback_cards({"gesture": "tap", "context": {}})[0]
 

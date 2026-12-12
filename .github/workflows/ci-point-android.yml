@@ -4,19 +4,32 @@ on:
   pull_request:
     paths:
       - 'android/ci-point/**'
+      - 'supabase/functions/**'
+      - 'supabase/migrations/*ci_point_owner.sql'
+      - '.github/scripts/ci-point-owner-contract.mjs'
       - 'tools/local-ai/**'
+      - 'public/ci-point/action/**'
       - 'Cipole (2).png'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-executor.py'
+      - '.github/scripts/ci-point-field-smoke.sh'
+      - '.github/scripts/ci-point-web-select.py'
   push:
     branches: [main]
     paths:
       - 'android/ci-point/**'
       - 'tools/local-ai/**'
+      - 'public/ci-point/action/**'
       - 'operator-node/ci_operator.py'
       - 'public/ci-registry/**'
       - '.github/workflows/ci-point-android.yml'
       - '.github/scripts/ci-point-emulator-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-smoke.sh'
+      - '.github/scripts/ci-point-synthetic-executor.py'
+      - '.github/scripts/ci-point-field-smoke.sh'
+      - '.github/scripts/ci-point-web-select.py'
   workflow_dispatch:
 
 permissions:
@@ -29,10 +42,10 @@ jobs:
       stable_signing: ${{ steps.signing.outputs.ready }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -41,7 +54,9 @@ jobs:
         run: python3 -m unittest discover -s tools/local-ai -p 'test_*.py'
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
       - name: Static check local AI
         run: python3 -m py_compile tools/local-ai/*.py
@@ -113,6 +128,44 @@ jobs:
       - name: Hash hardened APK
         run: sha256sum android/ci-point/app/build/outputs/apk/release/app-release.apk
 
+      - name: Build isolated synthetic test APK
+        run: ./gradlew :app:assembleSynthetic --stacktrace
+        working-directory: android/ci-point
+
+      - name: Build and verify the standalone phone candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 116
+        run: |
+          (cd android/ci-point && ./gradlew :app:assembleField)
+          apk=android/ci-point/app/build/outputs/apk/field/app-field.apk
+          unzip -p "$apk" assets/index.html | cmp - public/ci-point/action/index.html
+          build_tools="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          "$build_tools/apksigner" verify --print-certs "$apk"
+          "$build_tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/ci-field-permissions"
+          if grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/ci-field-permissions"; then exit 1; fi
+          sha256sum public/ci-point/action/index.html "$apk"
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: Verify contact with local Auth, Postgres and Edge Functions
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/point-contract"
+          cd "$RUNNER_TEMP/point-contract"
+          supabase init
+          sed -i -E 's/^jwt_expiry = [0-9]+/jwt_expiry = 60/' supabase/config.toml
+          mkdir -p supabase/functions
+          cp -r "$GITHUB_WORKSPACE/supabase/functions/." supabase/functions/
+          mkdir -p supabase/migrations
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261212000000_ci_point_owner.sql" supabase/migrations/
+          printf '\n[functions.ci-link]\nverify_jwt = false\n' >> supabase/config.toml
+          supabase start -x studio,imgproxy,realtime,logflare,vector,storage-api,supavisor
+          eval "$(supabase status -o env | grep '^ANON_KEY=')"
+          printf '%s\n' "$ANON_KEY" > "$RUNNER_TEMP/ci-point-local-anon"
+          export ANON_KEY
+          node "$GITHUB_WORKSPACE/.github/scripts/ci-point-owner-contract.mjs"
+
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -127,10 +180,23 @@ jobs:
           profile: pixel_2
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash .github/scripts/ci-point-emulator-smoke.sh
+          script: |
+            bash .github/scripts/ci-point-emulator-smoke.sh
+            bash .github/scripts/ci-point-synthetic-smoke.sh
+            if [ -f android/ci-point/app/build/outputs/apk/field/app-field.apk ]; then bash .github/scripts/ci-point-field-smoke.sh; fi
+            adb reverse tcp:54321 tcp:54321
+            (cd android/ci-point && ./gradlew :app:connectedDebugAndroidTest "-Pandroid.testInstrumentationRunnerArguments.pointLocalAnon=$(cat "$RUNNER_TEMP/ci-point-local-anon")")
+
+      - name: Upload tested phone candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 116
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-point-field-apk
+          path: android/ci-point/app/build/outputs/apk/field/app-field.apk
+          if-no-files-found: error
 
       - name: Upload hardened APK candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ci-point-release-apk
           path: android/ci-point/app/build/outputs/apk/release/app-release.apk
@@ -144,26 +210,26 @@ jobs:
       contents: write
     steps:
       - name: Download verified APK
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ci-point-release-apk
           path: delivery
 
-      - name: Publish Ci Point v0.7.1
+      - name: Publish Ci Point v0.7.2
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ci-point-v0.7.1
+          TAG: ci-point-v0.7.2
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mv delivery/app-release.apk delivery/Ci-Point-v0.7.1.apk
-          sha256sum delivery/Ci-Point-v0.7.1.apk
+          mv delivery/app-release.apk delivery/Ci-Point-v0.7.2.apk
+          sha256sum delivery/Ci-Point-v0.7.2.apk
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; refusing to replace an immutable versioned APK."
             exit 0
           fi
-          gh release create "$TAG" delivery/Ci-Point-v0.7.1.apk \
+          gh release create "$TAG" delivery/Ci-Point-v0.7.2.apk \
             --repo "$GITHUB_REPOSITORY" \
             --target "$TARGET_SHA" \
-            --title "Ci Point v0.7.1" \
-            --notes "Verified Android 0.7.1 operation-layer build: offline-first local registry, remembered live-node routing, sanitized cloud ledger sync, swipe visual grammar, Android 35 runtime smoke, and hardened release."
+            --title "Ci Point v0.7.2" \
+            --notes "Verified Android 0.7.2 full Ci Point build: persistent Runtime operation binding, universal overlay Context/Confirm/Result projection, verified background release delivery, one-click installer handoff, offline-first local registry, Android 35 runtime smoke, and hardened release."

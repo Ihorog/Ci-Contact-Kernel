@@ -9,7 +9,7 @@ def ciOperatorHealthUrl =
                 'https://mcp-http.cimeika.com.ua/operator/health'
 def ciCloudSignalUrl =
         project.findProperty('CI_CLOUD_SIGNAL_URL') ?:
-                'https://ci-link.vercel.app/ci/signal'
+                'https://ci-link.vercel.app/ci'
 
 def envOrProperty = { name ->
     def envValue = System.getenv(name)
@@ -38,18 +38,24 @@ android {
     compileSdk 35
 
     defaultConfig {
-        applicationId 'ua.cimeika.ci'
+        // CI candidates use ephemeral signing keys and must not replace installed data.
+        applicationId ciStableSigningReady ? 'ua.cimeika.ci' : 'ua.cimeika.ci.click17'
+        manifestPlaceholders = [ciAppLabel: ciStableSigningReady ? 'Сі' : 'Сі Клік']
         minSdk 26
         targetSdk 33
-        versionCode 15
-        versionName '0.7.1'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        versionCode 17
+        versionName '0.7.2'
 
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',
                 quoteBuildConfig(ciOperatorBaseUrl)
         buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL',
                 quoteBuildConfig(ciOperatorHealthUrl)
+        buildConfigField 'String', 'CI_AUTH_PUBLIC_KEY', '"sb_publishable_HjsI0fzgIXuY1Oqh9qgReg_UNRJAmNM"'
         buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL',
                 quoteBuildConfig(ciCloudSignalUrl)
+        buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'false'
+        buildConfigField 'String', 'CI_WEB_ORIGIN', '"https://cimeika.com.ua"'
     }
 
     buildFeatures {
@@ -71,6 +77,26 @@ android {
         debug {
             debuggable true
         }
+        synthetic {
+            initWith debug
+            applicationIdSuffix '.synthetic'
+            buildConfigField 'String', 'CI_WEB_ORIGIN', '"http://127.0.0.1:18791"'
+            buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'true'
+            buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '"http://127.0.0.1:18791"'
+            buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '"http://127.0.0.1:1/disabled"'
+            matchingFallbacks = ['debug']
+        }
+        field {
+            initWith debug
+            applicationIdSuffix '.field'
+            debuggable false
+            manifestPlaceholders = [ciAppLabel: 'Ci · Перевірка']
+            buildConfigField 'String', 'CI_WEB_ORIGIN', '"https://appassets.androidplatform.net"'
+            buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '""'
+            buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL', '""'
+            buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL', '""'
+            matchingFallbacks = ['debug']
+        }
         release {
             debuggable false
             minifyEnabled false
@@ -85,6 +111,9 @@ android {
                     ciStableSigningReady.toString()
         }
     }
+
+    // Bundle exactly the PR web document in the offline field candidate.
+    sourceSets.field.assets.srcDir(rootProject.file('../../public/ci-point/action'))
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -125,3 +154,10 @@ tasks.register('prepareCiBrandAssets', Copy) {
 }
 
 preBuild.dependsOn tasks.named('prepareCiBrandAssets')
+
+
+dependencies {
+    implementation 'androidx.core:core:1.15.0'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}

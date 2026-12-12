@@ -22,12 +22,13 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.animation.OvershootInterpolator;
 import android.widget.ImageView;
 
 public final class CiOverlayService extends Service {
+    private static final String ACTION_OWNER_RETURN = "ua.cimeika.cipoint.OWNER_RETURN";
+    static final String ACTION_WEB_RETURN = "ua.cimeika.cipoint.WEB_RETURN";
     public static final String ACTION_SHOW = "ua.cimeika.cipoint.SHOW";
     public static final String ACTION_HIDE = "ua.cimeika.cipoint.HIDE";
     public static final String ACTION_CI_CLICK = "ua.cimeika.ci.action.CLICK";
@@ -43,7 +44,6 @@ public final class CiOverlayService extends Service {
     private static final String PREF_STATE = "state";
     private static final String PREF_DOCK_SIDE = "dock_side";
     private static final long LONG_PRESS_MS = 420L;
-    private static final long SWIPE_MAX_MS = 520L;
     private static final long DOUBLE_TAP_MS = 360L;
     private static final int HIDDEN_VISIBLE_DP = 12;
 
@@ -55,23 +55,128 @@ public final class CiOverlayService extends Service {
 
     private int pointSize;
     private int edgeInset;
-    private int touchSlop;
     private Handler handler;
     private SharedPreferences prefs;
     private CiVoiceController voiceController;
     private CiResultProjection resultProjection;
     private CiContextProvider contextProvider;
+    private CiOperationRegistry webRegistry;
     private CiContextHalo contextHalo;
     private CiWatchHalo watchHalo;
     private CiGestureRouter gestureRouter;
     private CiSwipeVisualLayer swipeVisuals;
     private CiExternalAssistantAdapter externalAssistant;
+    private CiUpdateManager updateManager;
+    private org.json.JSONObject pendingUpdate;
     private org.json.JSONObject lastDisplayableResult;
+    private org.json.JSONObject lastRuntimeBinding;
+    private String confirmOperationId = "";
     private long contextGeneration;
+    private long clickInFlight = -1;
+    private CiContextCard clickTarget;
+
+    // A generated suggestion or a remembered card is not an active operation.
+    private CiContextCard activeTarget() {
+        if (contextHalo == null || !contextHalo.isVisible()) return null;
+        return clickTarget;
+    }
+
+    private void clickMessage(String message) {
+        showResultProjection(CiContactPresentation.status(message));
+    }
+
+    private void showNoLink() {
+        ciPhase = CiPhase.CONTEXT;
+        setState(OverlayState.CONTEXT);
+        showResultProjection(CiContactPresentation.status(CiContactPresentation.NO_LINK));
+        android.util.Log.i("CiPointContact", "no-link");
+    }
+
+    private void resumeOwnerPoint(String operation, boolean approve) {
+        if (!(contextProvider instanceof CiContextClient)) return;
+        final long generation = ++runtimePresentationGeneration;
+        ((CiContextClient) contextProvider).resumePoint(operation, approve, new CiContextProvider.Callback() {
+            @Override public void onSuccess(org.json.JSONObject payload) { }
+            @Override public void onError(String error) {
+                if (generation == runtimePresentationGeneration) clickMessage("Результат власника недоступний");
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (generation == runtimePresentationGeneration) handleRuntimeBinding(binding);
+            }
+        });
+    }
+
+    private void clickContext(CiContextCard target) {
+        if (clickInFlight == contextGeneration) return;
+        String ready = webRegistry.webId("ready");
+        if (!ready.isEmpty()) { presentWebReturn(ready); return; }
+        String pending = webRegistry.webId("pending");
+        if (!pending.isEmpty()) { openWeb(pending); return; }
+        clearWatchHalo();
+        if (target != null && ciPhase != CiPhase.CONFIRM) {
+            if (target != activeTarget()) return;
+            handleContextCardTap(target);
+            return;
+        }
+        vibrate();
+        if (ciPhase == CiPhase.CONFIRM) {
+            String boundId = lastRuntimeBinding == null ? "" : lastRuntimeBinding.optString("local_operation_id");
+            String boundState = lastRuntimeBinding == null ? "" : lastRuntimeBinding.optString("state");
+            if (CiOverlayPhase.approvalMatches(confirmOperationId, boundId, boundState)
+                    && CiOwnerSession.enabled()) {
+                resumeOwnerPoint(confirmOperationId, true);
+                return;
+            }
+            clickMessage("Операція очікує підтвердження");
+            return;
+        }
+        clearContextHalo();
+        beginLiveContact("");
+    }
+
+    private void projectClick(org.json.JSONObject payload) {
+        clearResultProjection();
+        org.json.JSONArray cards = payload == null ? null : payload.optJSONArray("cards");
+        if (payload != null && payload.optBoolean("fallback")) {
+            if (lastDisplayableResult != null) {
+                showResultProjection(labelOfflineResult(lastDisplayableResult, true));
+                return;
+            }
+            if (cards != null) for (int i = 0; i < cards.length(); i++) {
+                org.json.JSONObject item = cards.optJSONObject(i);
+                if (item == null) continue;
+                CiContextCard card = CiContextCard.from(item);
+                if ("past".equals(card.state) && !card.intent.isEmpty()) {
+                    clickMessage("Останнє · " + card.intent);
+                    return;
+                }
+            }
+            clickMessage("Офлайн · немає збереженої дії");
+            return;
+        }
+        org.json.JSONArray actualCards = new org.json.JSONArray();
+        if (cards != null) for (int i = 0; i < cards.length(); i++) {
+            org.json.JSONObject item = cards.optJSONObject(i);
+            if (item == null || item.optJSONObject("context") == null
+                    || !"actual".equals(item.optJSONObject("context").optString("state"))) continue;
+            actualCards.put(item);
+        }
+        if (actualCards.length() > 0) {
+            org.json.JSONObject one = new org.json.JSONObject();
+            try { one.put("cards", actualCards); }
+            catch (org.json.JSONException ignored) { return; }
+            showContextHalo(one);
+            return;
+        }
+        clickMessage("Немає актуальної дії");
+    }
     private long interactionGeneration;
+    private long runtimePresentationGeneration;
 
     private enum OverlayState { PASSIVE, CONTEXT, MOVE, DOCKED, PULSE, HIDDEN }
+    private enum CiPhase { PASSIVE, CONTEXT, CONFIRM, RESULT }
     private OverlayState overlayState = OverlayState.PASSIVE;
+    private CiPhase ciPhase = CiPhase.PASSIVE;
     private String dockSide = "";
     private Runnable passiveBreath;
 
@@ -82,6 +187,7 @@ public final class CiOverlayService extends Service {
     private int startY;
     private boolean dragging;
     private boolean longPressTriggered;
+    private boolean clockVisible = true;
     private long lastTapUpTime;
     private Runnable pendingSingleTap;
     private Runnable pendingLongPress;
@@ -103,9 +209,26 @@ public final class CiOverlayService extends Service {
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resultProjection = new CiResultProjection(this, windowManager);
         contextProvider = new CiContextClient(this);
+        webRegistry = new CiOperationRegistry(this);
         gestureRouter = new CiGestureRouter();
         swipeVisuals = new CiSwipeVisualLayer(this, windowManager);
         externalAssistant = new ChatGptAndroidAdapter(this);
+        updateManager = new CiUpdateManager(this, new CiUpdateManager.Callback() {
+            @Override public void onUpdateReady(org.json.JSONObject update) {
+                handler.post(() -> handleUpdateReady(update));
+            }
+
+            @Override public void onUpdateState(
+                    String state,
+                    org.json.JSONObject evidence) {
+                handler.post(() -> emitUpdateEvidence(state, evidence));
+            }
+        });
+        // A side-by-side test package cannot receive production APK updates.
+        if ("ua.cimeika.ci".equals(getPackageName())) {
+            updateManager.acknowledgeInstalledVersion();
+            updateManager.start();
+        }
         contextHalo = new CiContextHalo(this, windowManager, new CiContextHalo.Callback() {
             @Override public void onCardTap(CiContextCard card) { handler.post(() -> handleContextCardTap(card)); }
             @Override public void onCardSwipe(CiContextCard card, String direction) { handler.post(() -> handleContextCardSwipe(card, direction)); }
@@ -120,7 +243,6 @@ public final class CiOverlayService extends Service {
         });
         pointSize = dp(72);
         edgeInset = dp(18);
-        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
 
         dockSide = prefs.getString(PREF_DOCK_SIDE, "");
         if (Settings.canDrawOverlays(this)) {
@@ -141,6 +263,13 @@ public final class CiOverlayService extends Service {
         if (activePoint == null && Settings.canDrawOverlays(this)) {
             attachCi();
         }
+        if (ACTION_OWNER_RETURN.equals(action)) {
+            resumeOwnerReturn();
+            return START_STICKY;
+        }
+        String ready = webRegistry.webId("ready");
+        if (!ready.isEmpty() && (!ACTION_WEB_RETURN.equals(action)
+                || ready.equals(intent.getStringExtra(CiWebActionActivity.ID)))) presentWebReturn(ready);
         if (ACTION_SHOW.equals(action) && prefs != null) {
             prefs.edit().putBoolean(PREF_HIDDEN, false).apply();
             if (overlayState == OverlayState.HIDDEN) revealFromHidden(false);
@@ -162,12 +291,16 @@ public final class CiOverlayService extends Service {
         if (voiceController != null) voiceController.close();
         voiceController = null;
         invalidateContextRequests();
+        if (webRegistry != null) webRegistry.close();
         if (contextProvider != null) contextProvider.close();
         contextProvider = null;
         gestureRouter = null;
         if (swipeVisuals != null) swipeVisuals.clear();
         swipeVisuals = null;
         externalAssistant = null;
+        if (updateManager != null) updateManager.close();
+        updateManager = null;
+        pendingUpdate = null;
         clearContextHalo();
         contextHalo = null;
         clearWatchHalo();
@@ -256,7 +389,7 @@ public final class CiOverlayService extends Service {
                 lastGestureAngle = Math.atan2(event.getRawY() - gestureCenterY, event.getRawX() - gestureCenterX);
                 accumulatedGestureAngle = 0d;
                 gestureAngleSamples = 0;
-                pendingLongPress = this::enterMoveMode;
+                pendingLongPress = this::toggleClock;
                 handler.postDelayed(pendingLongPress, LONG_PRESS_MS);
                 return true;
 
@@ -264,40 +397,136 @@ public final class CiOverlayService extends Service {
                 float moveDx = event.getRawX() - downRawX;
                 float moveDy = event.getRawY() - downRawY;
                 double moveDistance = Math.hypot(moveDx, moveDy);
-                if (overlayState != OverlayState.MOVE) updateCircularGesture(event.getRawX(), event.getRawY());
-                if (overlayState == OverlayState.MOVE) {
+                float swipeMin = dp(CiGestureRouter.SWIPE_MIN_DP);
+                float dragSlop = dp(CiGestureRouter.DRAG_SLOP_DP);
+                if (overlayState == OverlayState.MOVE
+                        || (longPressTriggered && moveDistance >= dragSlop)) {
+                    if (overlayState != OverlayState.MOVE) {
+                        cancelPendingTapActivation();
+                        setState(OverlayState.MOVE);
+                    }
                     dragging = true;
                     moveCi(startX + Math.round(moveDx), startY + Math.round(moveDy));
-                } else if (moveDistance > dp(22)) {
-                    cancelLongPress();
+                } else {
+                    updateCircularGesture(event.getRawX(), event.getRawY());
+                    if (moveDistance >= swipeMin) cancelLongPress();
                 }
                 return true;
 
             case MotionEvent.ACTION_UP:
                 cancelLongPress();
-                float dx = event.getRawX() - downRawX;
-                float dy = event.getRawY() - downRawY;
-                long duration = System.currentTimeMillis() - downTime;
-                double distance = Math.hypot(dx, dy);
-                if (overlayState == OverlayState.MOVE) {
-                    finishMove();
-                } else if (isCircularGesture() && duration <= 1800L) {
-                    animateCircularGesture(accumulatedGestureAngle > 0d);
-                } else if (distance <= touchSlop && duration < 650) {
-                    handleTap();
-                } else if (distance >= dp(32) && duration <= SWIPE_MAX_MS) {
-                    animateSwipe(dx, dy, duration);
-                }
+                finishPointGesture(event);
                 return true;
 
             case MotionEvent.ACTION_CANCEL:
                 cancelLongPress();
-                if (overlayState == OverlayState.MOVE) finishMove();
+                if (overlayState == OverlayState.MOVE || dragging) finishMove();
                 return true;
 
             default:
                 return true;
         }
+    }
+
+    private void finishPointGesture(MotionEvent event) {
+        float dx = event.getRawX() - downRawX;
+        float dy = event.getRawY() - downRawY;
+        long duration = System.currentTimeMillis() - downTime;
+        float distance = (float) Math.hypot(dx, dy);
+        boolean circular = isCircularGesture() && duration <= 1800L;
+        CiGestureRouter.Decision decision = gestureRouter == null
+                ? new CiGestureRouter.Decision("tap", "")
+                : gestureRouter.classify(
+                        dx,
+                        dy,
+                        distance,
+                        dp(CiGestureRouter.SWIPE_MIN_DP),
+                        longPressTriggered,
+                        dragging || overlayState == OverlayState.MOVE,
+                        circular,
+                        accumulatedGestureAngle > 0d);
+        longPressTriggered = false;
+        if (gestureRouter != null && !gestureRouter.dispatchesContact(decision)) {
+            if ("drag".equals(decision.kind)) finishMove();
+            else android.util.Log.i("CiPointGesture", "hold");
+            return;
+        }
+        if ("circular".equals(decision.kind)) {
+            android.util.Log.i("CiPointGesture", decision.trace());
+            animateCircularGesture(accumulatedGestureAngle > 0d);
+            return;
+        }
+        if ("swipe".equals(decision.kind)) {
+            animateSwipe(dx, dy, duration);
+            return;
+        }
+        handleTap();
+    }
+
+    private void resumeOwnerReturn() {
+        Runnable resume = () -> resumeOwnerPoint("", false);
+        String plan = CiOverlayPhase.ownerReturnPlan(overlayState.name());
+        if ("undock-then-resume".equals(plan)) {
+            if (overlayState == OverlayState.HIDDEN) revealUndocked(resume);
+            else undock(false, resume);
+            return;
+        }
+        if ("settle-then-resume".equals(plan)) {
+            finishMove();
+            if (handler != null) handler.post(resume);
+            else resume.run();
+            return;
+        }
+        resume.run();
+    }
+
+    private void revealUndocked(Runnable after) {
+        if (pointParams == null) {
+            if (after != null) after.run();
+            return;
+        }
+        DisplayMetrics metrics = new DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        if (prefs != null) prefs.edit().putBoolean(PREF_HIDDEN, false).apply();
+        int targetX = "left".equals(dockSide)
+                ? edgeInset
+                : metrics.widthPixels - pointSize - edgeInset;
+        int targetY = clampY(pointParams.y, metrics.heightPixels);
+        animateWindowTo(targetX, targetY, true, () -> {
+            savePosition();
+            setState(OverlayState.PASSIVE);
+            if (after != null) after.run();
+        });
+    }
+
+    private void beginLiveContact(String utterance) {
+        confirmOperationId = "";
+        ciPhase = CiPhase.CONTEXT;
+        if (!(contextProvider instanceof CiContextClient)) {
+            showNoLink();
+            return;
+        }
+        final String text = utterance == null ? "" : utterance.trim();
+        android.util.Log.i("CiPointContact", text.isEmpty() ? "tap-contact" : "voice-contact");
+        final long generation = ++runtimePresentationGeneration;
+        ((CiContextClient) contextProvider).contact(text, currentContextState(), new CiContextProvider.Callback() {
+            @Override public void onSuccess(org.json.JSONObject payload) {
+                if (generation != runtimePresentationGeneration) return;
+                org.json.JSONObject result = payload == null ? null : payload.optJSONObject("result");
+                if (!CiContactPresentation.speakableAnswer(result)) showNoLink();
+            }
+
+            @Override public void onError(String error) {
+                if (generation != runtimePresentationGeneration) return;
+                if ("no_live_contact".equals(error)) showNoLink();
+                else handleVoiceError(error);
+            }
+
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (generation != runtimePresentationGeneration) return;
+                handleRuntimeBinding(binding);
+            }
+        });
     }
 
     private void cancelLongPress() {
@@ -325,6 +554,8 @@ public final class CiOverlayService extends Service {
             return;
         }
         lastTapUpTime = now;
+        final CiContextCard selected = activeTarget();
+        final org.json.JSONObject updateAtTap = pendingUpdate;
         pendingSingleTap = () -> {
             lastTapUpTime = 0;
             pendingSingleTap = null;
@@ -333,37 +564,88 @@ public final class CiOverlayService extends Service {
                 return;
             }
             if (overlayState == OverlayState.DOCKED) {
-                undock(false);
+                undock(false, () -> clickContext(selected));
                 return;
             }
             if (voiceController != null && voiceController.isConversationActive()) {
                 stopVoiceContact();
-                pulseResult();
+            }
+            android.util.Log.i("CiPointGesture", "tap");
+            if (overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE
+                    && selected == null && pendingUpdate != null && pendingUpdate == updateAtTap
+                    && updateManager != null && updateManager.hasReadyUpdate()) {
+                vibrate();
+                boolean installerPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                        || getPackageManager().canRequestPackageInstalls();
+                if (updateManager.installReady() && installerPermission) pendingUpdate = null;
                 return;
             }
-            showWatchHalo();
-            pulseResult();
+            clickContext(selected);
         };
         handler.postDelayed(pendingSingleTap, DOUBLE_TAP_MS);
     }
 
-    private void enterMoveMode() {
-        if (activePoint == null || ciLogo == null) return;
-        if (overlayState == OverlayState.DOCKED || overlayState == OverlayState.HIDDEN) {
-            DisplayMetrics metrics = new DisplayMetrics();
-            windowManager.getDefaultDisplay().getRealMetrics(metrics);
-            int x = "left".equals(dockSide) ? edgeInset : metrics.widthPixels - pointSize - edgeInset;
-            moveCi(x, pointParams.y);
-            if (prefs != null) prefs.edit().putBoolean(PREF_HIDDEN, false).apply();
-            startX = pointParams.x;
-            startY = pointParams.y;
+    private void handleUpdateReady(org.json.JSONObject update) {
+        if (update == null || update.length() == 0) return;
+        pendingUpdate = update;
+
+        Intent event = new Intent(ACTION_CI_RESULT);
+        event.putExtra("timestamp", System.currentTimeMillis());
+        event.putExtra("source", "ci-overlay-v6");
+        event.putExtra("phase", "update_ready");
+        event.putExtra("version", update.optString("version", ""));
+        event.putExtra("sha256", update.optString("sha256", ""));
+        event.setPackage(getPackageName());
+        sendBroadcast(event);
+
+        if (ciLogo != null && overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE) {
+            ciLogo.animate().cancel();
+            ciLogo.animate()
+                    .scaleX(1.16f).scaleY(1.16f)
+                    .alpha(1f).translationZ(dp(28))
+                    .setDuration(180L)
+                    .withEndAction(() -> ciLogo.animate()
+                            .scaleX(1f).scaleY(1f)
+                            .alpha(0.96f).translationZ(dp(8))
+                            .setDuration(260L)
+                            .start())
+                    .start();
         }
+    }
+
+    private void emitUpdateEvidence(
+            String state,
+            org.json.JSONObject evidence) {
+        Intent event = new Intent(ACTION_CI_RESULT);
+        event.putExtra("timestamp", System.currentTimeMillis());
+        event.putExtra("source", "ci-overlay-v6");
+        event.putExtra("phase", "update");
+        event.putExtra("status", state == null ? "" : state);
+        event.putExtra(
+                "evidence",
+                evidence == null ? "{}" : evidence.toString()
+        );
+        event.setPackage(getPackageName());
+        sendBroadcast(event);
+
+        if ("update_installed".equals(state)) {
+            pendingUpdate = null;
+            ciPhase = CiPhase.RESULT;
+            pulseResult();
+        }
+    }
+
+    private void toggleClock() {
         longPressTriggered = true;
-        setState(OverlayState.MOVE);
-        vibrate();
-        ciLogo.animate().cancel();
-        ciLogo.animate().alpha(1f).scaleX(1.08f).scaleY(1.08f)
-                .rotationX(-4f).translationZ(dp(18)).setDuration(150).start();
+        cancelPendingTapActivation();
+        clockVisible = !clockVisible;
+        if (watchHalo != null) {
+            watchHalo.setClockVisible(clockVisible);
+            if (!watchHalo.isVisible() && overlayState != OverlayState.HIDDEN) showWatchHalo();
+        }
+        if (BuildConfig.CI_SYNTHETIC_TEST) {
+            android.util.Log.i("CiPointSynthetic", "clock-visible " + clockVisible);
+        }
     }
 
     private void moveCi(int requestedX, int requestedY) {
@@ -400,11 +682,15 @@ public final class CiOverlayService extends Service {
         if (pointParams == null) return;
         DisplayMetrics metrics = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
-        int trigger = dp(42);
-        if (pointParams.x <= edgeInset + trigger) {
-            dockTo("left");
-        } else if (pointParams.x >= metrics.widthPixels - pointSize - edgeInset - trigger) {
-            dockTo("right");
+        String side = CiGestureRouter.dockSide(
+                pointParams.x,
+                metrics.widthPixels,
+                pointSize,
+                edgeInset,
+                dp(42));
+        android.util.Log.i("CiPointGesture", "drag " + (side.isEmpty() ? "free" : side));
+        if (!side.isEmpty()) {
+            dockTo(side);
         } else {
             savePosition();
             setState(OverlayState.PASSIVE);
@@ -428,6 +714,10 @@ public final class CiOverlayService extends Service {
     }
 
     private void undock(boolean invokeAfter) {
+        undock(invokeAfter, null);
+    }
+
+    private void undock(boolean invokeAfter, Runnable after) {
         if (pointParams == null) return;
         DisplayMetrics metrics = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
@@ -437,6 +727,7 @@ public final class CiOverlayService extends Service {
             savePosition();
             setState(OverlayState.PASSIVE);
             if (invokeAfter) handler.postDelayed(this::performCiClick, 80L);
+            if (after != null) after.run();
         });
     }
 
@@ -503,7 +794,7 @@ public final class CiOverlayService extends Service {
             prefs.edit().putString(PREF_STATE, next.name()).apply();
         }
         applyStateVisual(true);
-        if (next != OverlayState.HIDDEN
+        if (next != OverlayState.HIDDEN && next != OverlayState.CONTEXT && next != OverlayState.PULSE
                 && watchHalo != null
                 && !watchHalo.isVisible()
                 && pointParams != null) {
@@ -570,7 +861,9 @@ public final class CiOverlayService extends Service {
         CiGestureRouter.Command command = gestureRouter != null
                 ? gestureRouter.routeOverlaySwipe(direction, haloVisible)
                 : CiGestureRouter.Command.RESERVED;
-        emitGesture(dx, dy, duration, direction, semanticForSwipeCommand(command, direction));
+        String semantic = semanticForSwipeCommand(command, direction);
+        android.util.Log.i("CiPointGesture", "swipe " + direction + " " + semantic);
+        emitGesture(dx, dy, duration, direction, semantic);
 
         OverlayState returnState = stableStateFromPrefs();
         setState(OverlayState.PULSE);
@@ -814,16 +1107,37 @@ public final class CiOverlayService extends Service {
 
     private void requestContext(String gesture, String direction, org.json.JSONObject state) {
         if (contextProvider == null || pointParams == null) return;
+        if (!"after_action".equals(gesture)) runtimePresentationGeneration++;
+        final long runtimeGeneration = runtimePresentationGeneration;
         final long generation = ++contextGeneration;
+        boolean keepConfirm = CiOverlayPhase.preserveConfirm(gesture, ciPhase.name());
         setState(OverlayState.CONTEXT);
+        if (!keepConfirm) ciPhase = CiPhase.CONTEXT;
+        boolean click = "tap".equals(gesture);
+        if (click) clickInFlight = generation;
         contextProvider.requestContext(gesture, direction, state, new CiContextProvider.Callback() {
             @Override public void onSuccess(org.json.JSONObject payload) {
                 if (generation != contextGeneration || overlayState == OverlayState.HIDDEN) return;
-                showContextHalo(payload);
+                if (click) {
+                    clickInFlight = -1;
+                    projectClick(payload);
+                    if ((contextHalo != null && contextHalo.isVisible())
+                            || (resultProjection != null && resultProjection.isVisible())) {
+                        android.util.Log.i("CiPointClick", "context_projected");
+                    }
+                } else showContextHalo(payload);
             }
             @Override public void onError(String error) {
                 if (generation != contextGeneration) return;
-                handleVoiceError(error);
+                if (click) {
+                    clickInFlight = -1;
+                    clickMessage("Контекст недоступний");
+                } else handleVoiceError(error);
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if ("after_action".equals(gesture)) return;
+                if (runtimeGeneration != runtimePresentationGeneration) return;
+                handleRuntimeBinding(binding);
             }
         });
     }
@@ -835,7 +1149,19 @@ public final class CiOverlayService extends Service {
             state.put("dock_side", dockSide);
             state.put("halo_visible", contextHalo != null && contextHalo.isVisible());
             state.put("timestamp", System.currentTimeMillis());
+            state.put(
+                    "ci_phase",
+                    ciPhase.name().toLowerCase(java.util.Locale.ROOT)
+            );
             if (lastDisplayableResult != null) state.put("last_result", lastDisplayableResult);
+            if (lastRuntimeBinding != null) {
+                org.json.JSONObject runtime = new org.json.JSONObject();
+                runtime.put("local_operation_id", lastRuntimeBinding.optString("local_operation_id", ""));
+                runtime.put("operation_id", lastRuntimeBinding.optString("operation_id", ""));
+                runtime.put("state", lastRuntimeBinding.optString("state", ""));
+                runtime.put("verified", lastRuntimeBinding.optBoolean("verified", false));
+                state.put("runtime_operation", runtime);
+            }
         } catch (Exception ignored) { }
         return state;
     }
@@ -844,25 +1170,70 @@ public final class CiOverlayService extends Service {
         if (contextHalo == null || pointParams == null || payload == null) return;
         DisplayMetrics metrics = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        clickTarget = null;
+        org.json.JSONArray items = payload.optJSONArray("cards");
+        if (!payload.optBoolean("fallback") && items != null) {
+            int actualCount = 0;
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject item = items.optJSONObject(i);
+                org.json.JSONObject context = item == null ? null : item.optJSONObject("context");
+                if (context != null && "actual".equals(context.optString("state"))) actualCount++;
+            }
+            for (int i = 0; i < Math.min(3, items.length()); i++) {
+                org.json.JSONObject raw = items.optJSONObject(i);
+                if (raw == null) continue;
+                org.json.JSONObject ctx = raw.optJSONObject("context");
+                org.json.JSONObject exec = raw.optJSONObject("execution");
+                org.json.JSONObject route = raw.optJSONObject("routing");
+                if (ctx == null || exec == null || route == null
+                        || !"actual".equals(ctx.optString("state"))
+                        || !"ready".equals(exec.optString("status"))
+                        || !Boolean.FALSE.equals(exec.opt("requiresConfirmation"))
+                        || !"local".equals(exec.optString("mode"))
+                        || raw.optString("id").trim().isEmpty()
+                        || route.optString("action").trim().isEmpty()) continue;
+                if (clickTarget != null) { clickTarget = null; break; }
+                clickTarget = CiContextCard.from(raw);
+            }
+            if (actualCount != 1) clickTarget = null;
+        }
         contextHalo.show(payload, pointParams.x, pointParams.y, pointSize, metrics.widthPixels, metrics.heightPixels);
+        if (BuildConfig.CI_SYNTHETIC_TEST && contextHalo.isVisible()
+                && clickTarget != null && "synthetic-mp3-metadata".equals(clickTarget.id)) {
+            android.util.Log.i("CiPointSynthetic", "prepared");
+        }
         if (contextHalo.isVisible()) setState(OverlayState.CONTEXT);
         else setState(stableStateFromPrefs());
     }
 
     private void handleContextCardTap(CiContextCard card) {
-        if (contextProvider == null || card == null) return;
+        if (contextProvider == null || card == null || clickInFlight == contextGeneration) return;
+        lastRuntimeBinding = null;
+        confirmOperationId = "";
+        if (ciPhase == CiPhase.CONFIRM) ciPhase = CiPhase.CONTEXT;
+        final long runtimeGeneration = ++runtimePresentationGeneration;
         vibrate();
         final long generation = ++contextGeneration;
         clearContextHalo();
         setState(OverlayState.PULSE);
+        ciPhase = CiPhase.CONTEXT;
+        clearResultProjection();
+        clickInFlight = generation;
         contextProvider.execute(card, currentContextState(), new CiContextProvider.Callback() {
             @Override public void onSuccess(org.json.JSONObject payload) {
                 if (generation != contextGeneration) return;
+                clickInFlight = -1;
                 handleContextActionPayload(payload, generation);
             }
             @Override public void onError(String error) {
                 if (generation != contextGeneration) return;
+                clickInFlight = -1;
                 handleVoiceError(error);
+            }
+            @Override public void onRuntimeState(org.json.JSONObject binding) {
+                if (runtimeGeneration != runtimePresentationGeneration) return;
+                clickInFlight = -1;
+                handleRuntimeBinding(binding);
             }
         });
     }
@@ -890,16 +1261,56 @@ public final class CiOverlayService extends Service {
         requestContext("card_branch", "left", state);
     }
 
+    private void openWeb(String id) {
+        try {
+            startActivity(new Intent(this, CiWebActionActivity.class)
+                    .putExtra(CiWebActionActivity.ID, id)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            webRegistry.closeWeb(id, "pending", "cancelled");
+            clickMessage("Не вдалося відкрити вебінтерфейс Ci.");
+        }
+    }
+
+    private void presentWebReturn(String id) {
+        org.json.JSONObject result = webRegistry.webData(id, "ready");
+        if (result == null || pointParams == null || overlayState == OverlayState.HIDDEN) return;
+        invalidateContextRequests();
+        clearContextHalo();
+        lastDisplayableResult = result;
+        ciPhase = CiPhase.RESULT;
+        showResultProjection(result);
+        if (resultProjection.isVisible()) webRegistry.closeWeb(id, "ready", "shown");
+    }
+
     private void handleContextActionPayload(org.json.JSONObject payload, long generation) {
         if (payload == null || generation != contextGeneration) return;
         org.json.JSONObject result = payload.optJSONObject("result");
         if (result != null) {
             if (isDisplayableResult(result)) lastDisplayableResult = result;
+            if (payload.optBoolean("fallback") || payload.optBoolean("offline")) {
+                ciPhase = CiPhase.CONTEXT;
+                showResultProjection(labelOfflineResult(result, false));
+                return;
+            }
+            String id = payload.optString("local_operation_id");
+            if (CiWebAction.needed(result) && webRegistry.prepareWeb(id, result)) {
+                clearContextHalo();
+                openWeb(id);
+                return;
+            }
             showResultProjection(result);
             String action = result.optString("action", "answer");
+            String boundId = lastRuntimeBinding == null ? "" : lastRuntimeBinding.optString("local_operation_id");
+            String boundState = lastRuntimeBinding == null ? "" : lastRuntimeBinding.optString("state");
             if (result.optBoolean("requires_confirmation", false)) {
+                ciPhase = CiPhase.CONTEXT;
                 emitExecutionEvidence(action, "confirmation_required", "not_executed", result);
+            } else if (CiOverlayPhase.approvalMatches(confirmOperationId, boundId, boundState)) {
+                ciPhase = CiPhase.CONFIRM;
             } else {
+                ciPhase = CiPhase.RESULT;
                 executeResolvedAction(action, result);
             }
         }
@@ -922,19 +1333,111 @@ public final class CiOverlayService extends Service {
         }
     }
 
+    private void handleRuntimeBinding(org.json.JSONObject binding) {
+        if (binding == null || binding.length() == 0) return;
+        if (!CiOverlayPhase.acceptsRuntimeReadback(overlayState.name())) return;
+        lastRuntimeBinding = binding;
+        // An acknowledgement for this operation can arrive after its web selection.
+        // Keep the selection visible while still allowing later approval or error states.
+        if ("COMPLETED".equalsIgnoreCase(binding.optString("state")) && lastDisplayableResult != null
+                && lastDisplayableResult.has("web_return") && binding.optString("local_operation_id")
+                        .equals(lastDisplayableResult.optString("local_operation_id"))) return;
+
+        String runtimeState = binding.optString("state", "")
+                .trim()
+                .toUpperCase(java.util.Locale.ROOT);
+        boolean verified = binding.optBoolean("verified", false);
+
+        Intent event = new Intent(ACTION_CI_RESULT);
+        event.putExtra("timestamp", System.currentTimeMillis());
+        event.putExtra("source", "ci-overlay-v5");
+        event.putExtra("phase", "runtime");
+        event.putExtra(
+                "operation_id",
+                binding.optString("operation_id", "")
+        );
+        event.putExtra(
+                "local_operation_id",
+                binding.optString("local_operation_id", "")
+        );
+        event.putExtra("runtime_state", runtimeState);
+        event.putExtra("verified", verified);
+        event.setPackage(getPackageName());
+        sendBroadcast(event);
+
+        if ("WAITING_APPROVAL".equals(runtimeState)) {
+            confirmOperationId = binding.optString("local_operation_id", "");
+            clickMessage("Підтвердити цю дію? Натисніть Ci");
+            ciPhase = CiPhase.CONFIRM;
+            setState(OverlayState.CONTEXT);
+            if (watchHalo != null && watchHalo.isVisible()) {
+                watchHalo.setVoiceState(CiWatchHalo.STATE_CONFIRM);
+            }
+            return;
+        }
+
+        if ("COMPLETED".equals(runtimeState)) {
+            if (!verified) {
+                ciPhase = CiPhase.CONTEXT;
+                setState(OverlayState.CONTEXT);
+                return;
+            }
+            org.json.JSONObject payload = binding.optJSONObject("payload");
+            org.json.JSONObject task = payload != null
+                    ? payload.optJSONObject("task")
+                    : null;
+            org.json.JSONObject result = task != null
+                    ? task.optJSONObject("result")
+                    : null;
+            result = normalizeRuntimeResult(result);
+            if (result != null && isDisplayableResult(result)) {
+                try { result.put("local_operation_id", binding.optString("local_operation_id")); }
+                catch (org.json.JSONException ignored) { return; }
+                ciPhase = CiPhase.RESULT;
+                lastDisplayableResult = result;
+                showResultProjection(result);
+                pulseResult();
+            } else {
+                ciPhase = CiPhase.CONTEXT;
+                clickMessage("Результат поки недоступний");
+            }
+            return;
+        }
+
+        if ("FAILED".equals(runtimeState)
+                || "VERIFICATION_FAILED".equals(runtimeState)
+                || "UNKNOWN".equals(runtimeState)
+                || "BLOCKED".equals(runtimeState)) {
+            confirmOperationId = "";
+            lastDisplayableResult = null;
+            clearResultProjection();
+            ciPhase = CiPhase.CONTEXT;
+            showResultProjection(CiContactPresentation.status(CiContactPresentation.NOT_DONE));
+            pulseError();
+            return;
+        }
+
+        ciPhase = CiPhase.CONTEXT;
+        setState(OverlayState.CONTEXT);
+    }
+
     private void invalidateContextRequests() {
         contextGeneration++;
+        runtimePresentationGeneration++;
     }
 
     private void dismissContextHalo(String direction) {
         invalidateContextRequests();
         clearContextHalo();
         clearResultProjection();
+        confirmOperationId = "";
+        ciPhase = CiPhase.valueOf(CiOverlayPhase.afterDismiss());
         setState(stableStateFromPrefs());
         emitSemanticGesture("reset_context", direction == null ? "" : direction);
     }
 
     private void clearContextHalo() {
+        clickTarget = null;
         if (contextHalo != null) contextHalo.clear();
     }
 
@@ -951,7 +1454,11 @@ public final class CiOverlayService extends Service {
         invalidateContextRequests();
         clearContextHalo();
         clearResultProjection();
+        clearWatchHalo();
         lastDisplayableResult = null;
+        lastRuntimeBinding = null;
+        confirmOperationId = "";
+        ciPhase = CiPhase.PASSIVE;
         setState(OverlayState.PASSIVE);
         emitSemanticGesture("zero_state", "double_tap");
     }
@@ -972,6 +1479,7 @@ public final class CiOverlayService extends Service {
         if (overlayState != OverlayState.HIDDEN
                 && (contextHalo == null || !contextHalo.isVisible())
                 && (resultProjection == null || !resultProjection.isVisible())) {
+            ciPhase = CiPhase.valueOf(CiOverlayPhase.afterDismiss());
             setState(stableStateFromPrefs());
         }
     }
@@ -1001,16 +1509,21 @@ public final class CiOverlayService extends Service {
         if (watchHalo != null && watchHalo.isVisible()) {
             watchHalo.setVoiceState(CiWatchHalo.STATE_PROCESSING);
         }
-        setState(OverlayState.PULSE);
         Intent event = new Intent(ACTION_CI_CLICK);
         event.putExtra("timestamp", System.currentTimeMillis());
         event.putExtra("source", "ci-overlay-v3");
         event.putExtra("action", "voice-transcript");
         event.putExtra("text", text);
+        event.setPackage(getPackageName());
         sendBroadcast(event);
+        beginLiveContact(text);
     }
 
     private void handleVoiceResult(org.json.JSONObject result) {
+        if (!CiContactPresentation.speakableAnswer(result)) {
+            showNoLink();
+            return;
+        }
         if (isDisplayableResult(result)) lastDisplayableResult = result;
         String action = result.optString("action", "answer");
         Intent event = new Intent(ACTION_CI_RESULT);
@@ -1019,14 +1532,17 @@ public final class CiOverlayService extends Service {
         event.putExtra("phase", "resolved");
         event.putExtra("action", action);
         event.putExtra("result", result.toString());
+        event.setPackage(getPackageName());
         sendBroadcast(event);
 
         showResultProjection(result);
         if (result.optBoolean("requires_confirmation", false)) {
+            ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             emitExecutionEvidence(action, "confirmation_required", "not_executed", result);
             return;
         }
+        ciPhase = CiPhase.RESULT;
         executeResolvedAction(action, result);
     }
 
@@ -1094,6 +1610,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("status", status);
         event.putExtra("detail", detail);
         event.putExtra("result", result != null ? result.toString() : "{}");
+        event.setPackage(getPackageName());
         sendBroadcast(event);
     }
 
@@ -1116,6 +1633,33 @@ public final class CiOverlayService extends Service {
         return !result.optString("answer", "").trim().isEmpty();
     }
 
+    static org.json.JSONObject normalizeRuntimeResult(org.json.JSONObject result) {
+        if (result == null) return null;
+        try {
+            org.json.JSONObject copy = new org.json.JSONObject(result.toString());
+            if (copy.optString("answer", "").trim().isEmpty()
+                    && !copy.optString("message", "").trim().isEmpty()) {
+                copy.put("answer", copy.optString("message"));
+            }
+            return copy;
+        } catch (org.json.JSONException ignored) { return null; }
+    }
+
+    static org.json.JSONObject labelOfflineResult(org.json.JSONObject result, boolean cached) {
+        try {
+            org.json.JSONObject copy = result == null ? new org.json.JSONObject()
+                    : new org.json.JSONObject(result.toString());
+            org.json.JSONObject evidence = copy.optJSONObject("evidence");
+            String status = evidence == null || !evidence.has("verified") ? "стан перевірки невідомий"
+                    : evidence.optBoolean("verified", false) ? "раніше підтверджено" : "не підтверджено";
+            copy.put("display_prefix", "Офлайн · " + (cached ? "попередній результат · " : "") + status);
+            if (copy.optJSONObject("projection") == null && copy.optString("answer", "").trim().isEmpty()) {
+                copy.put("answer", "Потрібен зв’язок із Ci");
+            }
+            return copy;
+        } catch (org.json.JSONException ignored) { return new org.json.JSONObject(); }
+    }
+
     private void clearResultProjection() {
         if (resultProjection != null) resultProjection.clear();
     }
@@ -1136,6 +1680,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("source", "ci-overlay-v3");
         event.putExtra("action", "error");
         event.putExtra("error", error);
+        event.setPackage(getPackageName());
         sendBroadcast(event);
         pulseError();
     }
@@ -1274,6 +1819,13 @@ public final class CiOverlayService extends Service {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
+        if (CiOwnerSession.enabled()) {
+            int flags = android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            builder.addAction(new Notification.Action.Builder(null, "Вхід власника", android.app.PendingIntent.getActivity(this, 0,
+                    new Intent(this, CiSignInActivity.class), flags)).build());
+            builder.addAction(new Notification.Action.Builder(null, "Повернути результат", android.app.PendingIntent.getService(this, 1,
+                    new Intent(this, CiOverlayService.class).setAction(ACTION_OWNER_RETURN), flags)).build());
+        }
         return builder
                 .setContentTitle("Сі")
                 .setContentText("Активна точка працює")

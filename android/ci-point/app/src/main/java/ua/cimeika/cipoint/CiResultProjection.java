@@ -42,22 +42,52 @@ final class CiResultProjection {
         anchorX = x;
         anchorY = y;
         pointSize = size;
+        String contactStatus = result.optString("contact_status", "").trim();
+        if (!contactStatus.isEmpty()) {
+            values.add(contactStatus);
+        }
         JSONObject projection = result.optJSONObject("projection");
         JSONArray items = projection != null ? projection.optJSONArray("items") : null;
-        if (items != null) {
+        if (contactStatus.isEmpty() && items != null) {
             for (int i = 0; i < items.length() && values.size() < 3; i++) {
                 Object raw = items.opt(i);
                 String label = labelOf(raw);
                 if (!label.isEmpty()) values.add(label);
             }
         }
-        if (values.isEmpty()) {
+        if (contactStatus.isEmpty() && values.isEmpty()) {
             String message = projection != null ? projection.optString("message", "") : "";
             if (message.isEmpty()) message = result.optString("answer", "");
             if (!message.trim().isEmpty()) values.add(message.trim());
         }
+        String prefix = result.optString("display_prefix", "").trim();
+        if (!prefix.isEmpty() && !values.isEmpty()) values.set(0, prefix + "\n" + values.get(0));
         for (int i = 0; i < values.size(); i++) {
             addCard(values.get(i), i, values.size(), screenWidth, screenHeight);
+        }
+        JSONObject evidence = result.optJSONObject("evidence");
+        if ((BuildConfig.CI_SYNTHETIC_TEST || "field".equals(BuildConfig.BUILD_TYPE))
+                && result.has("web_return") && !cards.isEmpty()) {
+            TextView first = cards.get(0);
+            first.post(() -> {
+                if (first.isShown() && first.getGlobalVisibleRect(new android.graphics.Rect())) {
+                    android.util.Log.i("CiPointSynthetic", "web-visible "
+                            + result.optString("local_operation_id") + " " + first.getText());
+                }
+            });
+        }
+        if (BuildConfig.CI_SYNTHETIC_TEST && !cards.isEmpty()
+                && "ci-test.mp3 · 16 bytes".equals(values.get(0))
+                && evidence != null && evidence.optBoolean("verified", false)
+                && "synthetic-local-executor".equals(evidence.optString("source"))) {
+            String operationId = evidence.optString("operation_id", "");
+            TextView card = cards.get(0);
+            card.post(() -> {
+                android.graphics.Rect visible = new android.graphics.Rect();
+                if (card.isShown() && card.getGlobalVisibleRect(visible)) {
+                    android.util.Log.i("CiPointSynthetic", "visible " + operationId);
+                }
+            });
         }
     }
 
@@ -136,7 +166,7 @@ final class CiResultProjection {
         p.y = y;
     }
 
-    private String labelOf(Object raw) {
+    static String labelOf(Object raw) {
         if (raw instanceof JSONObject) {
             JSONObject object = (JSONObject) raw;
             String label = object.optString("label", "");

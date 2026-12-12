@@ -54,10 +54,21 @@ public final class CiOwnerLocalStackTest {
             session.signIn(login.getString("email"), login.getString("password"));
             String owner = session.owner();
             String intent = "remember this Android test event";
-            String id = registry.begin("/ci/action", new JSONObject(), owner, intent);
-            JSONObject initial = session.request(owner, "point.contact", id, intent);
+            AtomicReference<JSONObject> first = new AtomicReference<>();
+            CountDownLatch sent = new CountDownLatch(1);
+            CiContextCard card = CiContextCard.from(new JSONObject().put("id", "current")
+                    .put("context", new JSONObject().put("intent", intent))
+                    .put("routing", new JSONObject().put("action", "resolve_intent")));
+            client.execute(card, new JSONObject(), new CiContextProvider.Callback() {
+                public void onSuccess(JSONObject ignored) { }
+                public void onError(String error) { sent.countDown(); }
+                public void onRuntimeState(JSONObject binding) { first.set(binding); sent.countDown(); }
+            });
+            assertTrue(sent.await(40, TimeUnit.SECONDS));
+            assertNotNull(first.get());
+            String id = first.get().getString("local_operation_id");
+            JSONObject initial = first.get().getJSONObject("payload");
             String runtime = initial.getJSONObject("task").getString("id");
-            registry.bindRuntime(id, initial);
             int before = stack.rotations;
             long delay = Math.max(0L, stack.expires * 1000 - System.currentTimeMillis() + 1500);
             assertTrue("Local Auth must issue a short-lived token", delay < 70000);

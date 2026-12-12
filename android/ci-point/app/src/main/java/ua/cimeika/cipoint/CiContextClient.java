@@ -95,18 +95,28 @@ final class CiContextClient implements CiContextProvider {
             String operationId = "";
             try {
                 JSONObject card = body.optJSONObject("card");
-                String intent = "";
-                if (card != null) {
-                    CiContextCard selected = CiContextCard.from(card);
-                    intent = selected.intent.isEmpty() ? selected.label : selected.intent;
-                }
-                String owner = CiOwnerSession.enabled() && !intent.isEmpty() ? session.owner() : "";
+                CiContextCard selected = card == null ? null : CiContextCard.from(card);
+                boolean contact = selected != null && "resolve_intent".equals(selected.action);
+                String owner = contact && CiOwnerSession.enabled() ? session.owner() : "";
+                String intent = contact ? (selected.intent.isEmpty() ? selected.label : selected.intent) : "";
                 operationId = operationRegistry.begin(path, body, owner, intent);
-                if (!operationId.isEmpty()) body.put("operation_id", operationId);
+                body.put("operation_id", operationId);
+                if (!owner.isEmpty()) {
+                    // A signed-in contact has one execution route. Resume always uses this ID.
+                    final String id = operationId;
+                    cloudExecutor.execute(() -> {
+                        try { pointResult(owner, id, intent, "point.contact", callback); }
+                        catch (Exception e) { deliverError(callback, "owner_operation_unavailable"); }
+                    });
+                    return;
+                }
                 if (BuildConfig.CI_SYNTHETIC_TEST && "/ci/action".equals(path)) {
                     android.util.Log.i("CiPointSynthetic", "dispatch " + operationId);
                 }
-            } catch (Exception ignored) { }
+            } catch (Exception e) {
+                deliverError(callback, "operation_registry_unavailable");
+                return;
+            }
 
             try {
                 body.put("verified_resources", CiVerifiedResources.snapshot());
@@ -146,7 +156,6 @@ final class CiContextClient implements CiContextProvider {
                         payload.remove("local_operation_id");
                     }
                 }
-                syncCloud(operationId, callback);
                 deliverSuccess(callback, payload);
             } catch (Exception exc) {
                 if (closed) return;
@@ -160,7 +169,6 @@ final class CiContextClient implements CiContextProvider {
                             "device_offline",
                             fallback
                     );
-                    syncCloud(operationId, callback);
                     deliverSuccess(callback, fallback);
                 } else {
                     JSONObject evidence = new JSONObject();
@@ -174,7 +182,6 @@ final class CiContextClient implements CiContextProvider {
                             "device_offline",
                             evidence
                     );
-                    syncCloud(operationId, callback);
                     deliverError(
                             callback,
                             "context_runtime_error:" + exc.getClass().getSimpleName()
@@ -194,20 +201,6 @@ final class CiContextClient implements CiContextProvider {
         }
         if (value.startsWith("https://")) return "remote_node";
         return "unknown";
-    }
-
-    private void syncCloud(String operationId, Callback callback) {
-        if (!CiOwnerSession.enabled() || closed || operationId.isEmpty()) return;
-        cloudExecutor.execute(() -> {
-            String owner = session.owner();
-            String intent = operationRegistry.pointIntent(operationId, owner);
-            if (intent.isEmpty()) return;
-            try {
-                pointResult(owner, operationId, intent, "point.contact", callback);
-            } catch (Exception ignored) {
-                // Keep the original operation available for a user-initiated resume.
-            }
-        });
     }
 
     void resumePoint(String requestedId, boolean approve, Callback callback) {
@@ -242,6 +235,9 @@ final class CiContextClient implements CiContextProvider {
             core = session.request(owner, "point.read", id, null);
             binding = operationRegistry.bindRuntime(id, core);
             if (binding.optString("operation_id").isEmpty()) throw new IllegalStateException("readback_failed");
+        }
+        if ("COMPLETED".equals(binding.optString("state")) && binding.optBoolean("verified")) {
+            operationRegistry.finish(id, true, "owner_cloud", core);
         }
         operationRegistry.markPointRead(id, owner, binding.getString("operation_id"));
         deliverRuntimeState(callback, binding);

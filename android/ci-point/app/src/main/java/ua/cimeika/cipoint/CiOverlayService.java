@@ -1139,6 +1139,7 @@ public final class CiOverlayService extends Service {
             }
             @Override public void onRuntimeState(org.json.JSONObject binding) {
                 if (runtimeGeneration != runtimePresentationGeneration) return;
+                clickInFlight = -1;
                 handleRuntimeBinding(binding);
             }
         });
@@ -1273,7 +1274,7 @@ public final class CiOverlayService extends Service {
             ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             if (watchHalo != null && watchHalo.isVisible()) {
-                watchHalo.setVoiceState(CiWatchHalo.STATE_PROCESSING);
+                watchHalo.setVoiceState(CiWatchHalo.STATE_CONFIRM);
             }
             return;
         }

@@ -42,16 +42,20 @@ final class CiResultProjection {
         anchorX = x;
         anchorY = y;
         pointSize = size;
+        String contactStatus = result.optString("contact_status", "").trim();
+        if (!contactStatus.isEmpty()) {
+            values.add(contactStatus);
+        }
         JSONObject projection = result.optJSONObject("projection");
         JSONArray items = projection != null ? projection.optJSONArray("items") : null;
-        if (items != null) {
+        if (contactStatus.isEmpty() && items != null) {
             for (int i = 0; i < items.length() && values.size() < 3; i++) {
                 Object raw = items.opt(i);
                 String label = labelOf(raw);
                 if (!label.isEmpty()) values.add(label);
             }
         }
-        if (values.isEmpty()) {
+        if (contactStatus.isEmpty() && values.isEmpty()) {
             String message = projection != null ? projection.optString("message", "") : "";
             if (message.isEmpty()) message = result.optString("answer", "");
             if (!message.trim().isEmpty()) values.add(message.trim());

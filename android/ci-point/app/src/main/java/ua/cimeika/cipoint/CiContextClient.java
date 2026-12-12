@@ -203,6 +203,51 @@ final class CiContextClient implements CiContextProvider {
         return "unknown";
     }
 
+    void contact(String utterance, JSONObject state, Callback callback) {
+        if (closed) return;
+        executor.execute(() -> {
+            String operationId = "";
+            try {
+                String text = utterance == null ? "" : utterance.trim();
+                JSONObject body = basePayload(state);
+                body.put("gesture", text.isEmpty() ? "tap" : "voice");
+                body.put("text", text);
+                String owner = CiOwnerSession.enabled() ? session.owner() : "";
+                String intent = text.isEmpty() ? "контакт" : text;
+                operationId = operationRegistry.begin(
+                        "/ci/contact",
+                        body,
+                        owner,
+                        owner.isEmpty() ? "" : intent);
+                body.put("operation_id", operationId);
+                if (!owner.isEmpty()) {
+                    try {
+                        pointResult(owner, operationId, intent, "point.contact", callback);
+                    } catch (Exception exc) {
+                        failNoLink(operationId);
+                        deliverError(callback, "no_live_contact");
+                    }
+                    return;
+                }
+                failNoLink(operationId);
+                deliverError(callback, "no_live_contact");
+            } catch (Exception exc) {
+                if (!operationId.isEmpty()) failNoLink(operationId);
+                deliverError(callback, "no_live_contact");
+            }
+        });
+    }
+
+    private void failNoLink(String operationId) {
+        JSONObject evidence = new JSONObject();
+        try {
+            evidence.put("state", "no_live_contact");
+            evidence.put("verified", false);
+            evidence.put("presented_as_answer", false);
+        } catch (Exception ignored) { }
+        operationRegistry.finish(operationId, false, "no_live_contact", evidence);
+    }
+
     void resumePoint(String requestedId, boolean approve, Callback callback) {
         if (closed || !CiOwnerSession.enabled()) return;
         cloudExecutor.execute(() -> {

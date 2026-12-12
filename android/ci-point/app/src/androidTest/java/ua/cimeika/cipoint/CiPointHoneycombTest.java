@@ -62,7 +62,7 @@ public final class CiPointHoneycombTest {
 
     @Test public void rendersFoldedUnfoldedAndSwipedHoneycomb() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        File dir = context.getExternalFilesDir(null);
+        File dir = context.getFilesDir();
         assertTrue(dir != null && (dir.isDirectory() || dir.mkdirs()));
         write(new File(dir, "ci-folded.png"), folded(context));
         CiHoneycomb.Board selected = CiHoneycomb.select(CiHoneycomb.present(

@@ -17,9 +17,23 @@ async function signIn() {
   await post('/auth/v1/signup', credentials);
   return post('/auth/v1/token?grant_type=password', credentials);
 }
+// Warm the disposable Edge process before starting the short-lived token clock.
+// The concurrent replay test below still makes six requests without retries.
+const edge = '/functions/v1/ci-link';
+for (let attempt = 0; ; attempt++) {
+  const probe = await fetch(api + edge, {
+    method: 'POST', headers: { apikey: key, 'content-type': 'application/json' },
+    body: JSON.stringify({ mode: 'point.read', operationId: 'ci-op-' + randomUUID() })
+  });
+  await probe.arrayBuffer();
+  if (probe.status === 401) break;
+  if (![502, 503, 504].includes(probe.status) || attempt >= 9) {
+    throw new Error('Local Edge readiness returned ' + probe.status);
+  }
+  await new Promise(resolve => setTimeout(resolve, 1000));
+}
 const [owner, other] = await Promise.all([signIn(), signIn()]);
 const id = 'ci-op-' + randomUUID();
-const edge = '/functions/v1/ci-link';
 const contact = { mode: 'point.contact', operationId: id, point: { intent: 'remember this local test event' } };
 const read = { mode: 'point.read', operationId: id };
 const approve = { ...read, mode: 'point.approve' };

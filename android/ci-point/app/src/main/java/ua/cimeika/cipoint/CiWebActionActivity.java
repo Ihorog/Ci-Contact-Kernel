@@ -106,7 +106,8 @@ public final class CiWebActionActivity extends Activity {
         panel.addView(status);
         Button back = new Button(this);
         back.setText("Повернути до Ci");
-        back.setOnClickListener(v -> onBackPressed());
+        // A transient web failure must preserve the pending operation for retry.
+        back.setOnClickListener(v -> finish());
         panel.addView(back);
         setContentView(panel);
     }

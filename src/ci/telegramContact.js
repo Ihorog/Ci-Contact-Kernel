@@ -6,7 +6,7 @@ const id = value => Number.isSafeInteger(value) && value !== 0 ? String(value) :
 // Transport-only admission. No HTTP route, external calls or persistence here.
 // Caller must use an authenticated, durable, private operation store and reserve
 // idempotencyKey atomically before dispatch. Never use the public /ci/signal.
-function admitTelegram({ secret, bindings, botId }, header, update) {
+function admitTelegram({ secret, bindings, botId, ownsReply }, header, update) {
   if (typeof secret !== 'string' || !/^[A-Za-z0-9_-]{32,256}$/.test(secret) ||
       !Array.isArray(bindings) || !bindings.length || !/^[1-9][0-9]*$/.test(String(botId)))
     return { status: 503, code: 'not_configured' };
@@ -21,8 +21,21 @@ function admitTelegram({ secret, bindings, botId }, header, update) {
       !Number.isSafeInteger(m.message_id) || m.message_id <= 0 ||
       typeof m.text !== 'string' || m.text.length > 4096) return ignored;
   if (!bindings.some(b => b && b.chatId === id(m.chat.id) && b.userId === id(m.from.id))) return ignored;
-  const text = m.chat.type === 'private' ? m.text.trim() :
-    (/^\/ci(?:@Cimeika_bot)?(?:\s|$)/i.test(m.text) ? m.text.replace(/^\/ci(?:@Cimeika_bot)?(?:\s|$)/i, '').trim() : '');
+  if (m.message_thread_id !== undefined &&
+      (!Number.isSafeInteger(m.message_thread_id) || m.message_thread_id <= 0)) return ignored;
+  const command = /^\/ci(?:@Cimeika_bot)?(?:\s|$)/i;
+  let text = m.text.trim();
+  if (m.chat.type !== 'private') {
+    if (command.test(m.text)) text = m.text.replace(command, '').trim();
+    else {
+      const r = m.reply_to_message;
+      if (!text || text.startsWith('/') || r?.from?.is_bot !== true ||
+          id(r.from.id) !== String(botId) || r.sender_chat ||
+          r.chat?.id !== m.chat.id || r.message_thread_id !== m.message_thread_id ||
+          !Number.isSafeInteger(r.message_id) || r.message_id <= 0 ||
+          typeof ownsReply !== 'function' || ownsReply(r.message_id) !== true) return ignored;
+    }
+  }
   if (!text) return ignored;
   return { status: 200, code: 'candidate', envelope: {
     source: 'telegram', idempotencyKey: `telegram:${botId}:${update.update_id}`,

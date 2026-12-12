@@ -68,7 +68,9 @@ class CiOrchestrator {
 
     this.rehydrateTasksFromMemory();
 
-    ciHub.registerModule('orchestrator', {
+    // Private test runtimes must not replace shared handlers or emit task snapshots.
+    this.hub = options.isolated ? null : ciHub;
+    this.hub?.registerModule('orchestrator', {
       createTask: this.createTask.bind(this),
       runTask: this.runTaskNow.bind(this)
     });
@@ -170,7 +172,7 @@ class CiOrchestrator {
 
     Object.assign(task, nextTask);
 
-    ciHub.emit('task.status.changed', { taskId: task.id, from: prev, to: nextStatus, task });
+    this.hub?.emit('task.status.changed', { taskId: task.id, from: prev, to: nextStatus, task });
   }
 
   createTask(input = {}, source = 'api', shouldQueue = true) {
@@ -650,7 +652,7 @@ class CiOrchestrator {
       workerActive: Boolean(this.worker),
       queueDepth: this.queue.length,
       activeTaskId: this.activeTaskId,
-      knownModules: ciHub.getModules(),
+      knownModules: this.hub?.getModules() ?? [],
       totalTasks: allTasks.length,
       byState
     };

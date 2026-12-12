@@ -68,29 +68,23 @@ final class CiHoneycombView extends View {
     }
 
     private void layoutCells() {
-        float radius = dp(118);
-        float size = dp(78);
-        float cx = anchorX;
-        float cy = anchorY;
-        if (cx < size * 2) cx = size * 2;
-        if (cy < getHeight() * 0.42f) cy = getHeight() * 0.55f;
-        if (cx > getWidth() - size) cx = getWidth() - size;
+        float pad = dp(16);
+        panel.set(pad, pad + dp(20), getWidth() - pad, pad + dp(196));
+        float askTop = getHeight() - dp(76);
+        float safeTop = panel.bottom + dp(16);
+        float safeBottom = Math.max(safeTop + dp(120), askTop - dp(12));
+        float span = Math.min(getWidth() - dp(32), safeBottom - safeTop);
+        float radius = span * 0.33f;
+        float rx = radius * 0.46f;
+        float ry = rx;
+        float cx = getWidth() / 2f;
+        float cy = (safeTop + safeBottom) / 2f;
         for (int i = 0; i < cells.length; i++) {
             double angle = Math.toRadians(-90 + i * 60);
             float x = cx + (float) Math.cos(angle) * radius;
-            float y = cy + (float) Math.sin(angle) * radius - dp(36);
-            cells[i].set(x - size, y - size * 0.72f, x + size, y + size * 0.72f);
-            insetInside(cells[i], dp(12));
+            float y = cy + (float) Math.sin(angle) * radius;
+            cells[i].set(x - rx, y - ry, x + rx, y + ry);
         }
-        float pad = dp(16);
-        panel.set(pad, pad + dp(28), getWidth() - pad, pad + dp(168));
-    }
-
-    private void insetInside(RectF rect, float margin) {
-        if (rect.left < margin) rect.offset(margin - rect.left, 0);
-        if (rect.top < panel.bottom + dp(8)) rect.offset(0, panel.bottom + dp(8) - rect.top);
-        if (rect.right > getWidth() - margin) rect.offset(getWidth() - margin - rect.right, 0);
-        if (rect.bottom > getHeight() - dp(72)) rect.offset(0, getHeight() - dp(72) - rect.bottom);
     }
 
     private void drawPanel(Canvas canvas) {
@@ -156,9 +150,8 @@ final class CiHoneycombView extends View {
         canvas.drawPath(hex, stroke);
         text.setTextAlign(Paint.Align.CENTER);
         text.setColor(lit ? CiHoneycomb.DARK : CiHoneycomb.INK);
-        text.setTextSize(dp(12));
-        String label = fit(board.ring[index].label, rect.width() - dp(18));
-        canvas.drawText(label, cx, cy + dp(4), text);
+        text.setTextSize(dp(11));
+        drawWrapped(canvas, board.ring[index].label, cx, cy, rect.width() * 0.72f);
     }
 
     private void drawAsk(Canvas canvas) {
@@ -183,6 +176,27 @@ final class CiHoneycombView extends View {
         if ("screen".equals(board.source)) return "З екрана · з дозволу";
         if ("history".equals(board.source)) return "З пам’яті точки";
         return "З годинника";
+    }
+
+    private void drawWrapped(Canvas canvas, String value, float cx, float cy, float maxWidth) {
+        String raw = value == null ? "" : value.trim();
+        if (raw.isEmpty()) return;
+        String[] words = raw.split(" ");
+        String first = words[0];
+        String second = "";
+        for (int i = 1; i < words.length; i++) {
+            String trial = first.isEmpty() ? words[i] : first + " " + words[i];
+            if (second.isEmpty() && text.measureText(trial) <= maxWidth) first = trial;
+            else second = second.isEmpty() ? words[i] : second + " " + words[i];
+        }
+        if (!second.isEmpty() && text.measureText(second) > maxWidth) second = fit(second, maxWidth);
+        if (text.measureText(first) > maxWidth) first = fit(first, maxWidth);
+        float line = text.getTextSize() * 1.15f;
+        if (second.isEmpty()) canvas.drawText(first, cx, cy + dp(4), text);
+        else {
+            canvas.drawText(first, cx, cy - line * 0.15f, text);
+            canvas.drawText(second, cx, cy + line * 0.95f, text);
+        }
     }
 
     private String fit(String value, float width) {

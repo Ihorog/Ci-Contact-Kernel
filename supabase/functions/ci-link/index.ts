@@ -10,7 +10,7 @@ const MODES = new Set(["contact", "sync", "status"]);
 const SENSITIVE = /(token|secret|password|authorization|cookie|api[-_]?key|private[-_]?key|credential|permission|approval|authority)/i;
 
 function respond(value: unknown, status = 200) {
-  return new Response(JSON.stringify(value), { status, headers: {
+  return new Response(status === 204 ? null : JSON.stringify(value), { status, headers: {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
     "access-control-allow-origin": "*",

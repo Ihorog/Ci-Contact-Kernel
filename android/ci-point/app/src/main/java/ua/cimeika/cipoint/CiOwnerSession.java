@@ -49,7 +49,12 @@ final class CiOwnerSession {
     static boolean enabled() { return CONTACT.equals(BuildConfig.CI_CLOUD_SIGNAL_URL); }
 
     private static JSONObject post(String endpoint, JSONObject body, String token) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(endpoint).openConnection();
+        if (!endpoint.startsWith(AUTH) && !CONTACT.equals(endpoint)) throw new IOException("invalid_contact_origin");
+        return send(new URL(endpoint), body, token, endpoint.startsWith(AUTH) ? BuildConfig.CI_AUTH_PUBLIC_KEY : "");
+    }
+
+    static JSONObject send(URL url, JSONObject body, String token, String apiKey) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
         try {
             c.setInstanceFollowRedirects(false);
             c.setConnectTimeout(8000);
@@ -57,9 +62,8 @@ final class CiOwnerSession {
             c.setRequestMethod("POST");
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
-            if (endpoint.startsWith(AUTH)) c.setRequestProperty("apikey", BuildConfig.CI_AUTH_PUBLIC_KEY);
+            if (!apiKey.isEmpty()) c.setRequestProperty("apikey", apiKey);
             if (!token.isEmpty()) {
-                if (!CONTACT.equals(endpoint)) throw new IOException("invalid_contact_origin");
                 c.setRequestProperty("Authorization", "Bearer " + token);
             }
             try (OutputStream out = c.getOutputStream()) {

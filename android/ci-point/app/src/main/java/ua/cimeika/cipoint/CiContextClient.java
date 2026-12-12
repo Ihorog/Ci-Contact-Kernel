@@ -34,9 +34,13 @@ final class CiContextClient implements CiContextProvider {
     private volatile boolean closed;
 
     CiContextClient(Context context) {
+        this(context, new CiOwnerSession(context), new CiOperationRegistry(context));
+    }
+
+    CiContextClient(Context context, CiOwnerSession session, CiOperationRegistry registry) {
         this.context = context.getApplicationContext();
-        this.session = new CiOwnerSession(this.context);
-        this.operationRegistry = new CiOperationRegistry(this.context);
+        this.session = session;
+        this.operationRegistry = registry;
         this.localContextEngine = new CiLocalContextEngine(this.operationRegistry);
     }
 

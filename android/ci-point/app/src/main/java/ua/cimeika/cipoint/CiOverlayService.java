@@ -1117,6 +1117,7 @@ public final class CiOverlayService extends Service {
 
     private void handleContextCardTap(CiContextCard card) {
         if (contextProvider == null || card == null || clickInFlight == contextGeneration) return;
+        lastRuntimeBinding = null;
         final long runtimeGeneration = ++runtimePresentationGeneration;
         vibrate();
         final long generation = ++contextGeneration;

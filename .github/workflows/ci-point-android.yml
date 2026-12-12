@@ -18,6 +18,7 @@ on:
       - '.github/scripts/ci-point-web-select.py'
   push:
     branches: [main]
+    tags: ['ci-point-v*']
     paths:
       - 'android/ci-point/**'
       - 'tools/local-ai/**'
@@ -203,7 +204,9 @@ jobs:
           if-no-files-found: error
 
   deliver:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.build.outputs.stable_signing == 'true'
+    # Candidate builds, main pushes, and manual dispatches never publish.
+    # A GitHub release is created only for an explicit ci-point-v* tag push.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/ci-point-v') && needs.build.outputs.stable_signing == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -215,21 +218,33 @@ jobs:
           name: ci-point-release-apk
           path: delivery
 
-      - name: Publish Ci Point v0.7.2
+      - name: Publish the tagged Ci Point release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ci-point-v0.7.2
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mv delivery/app-release.apk delivery/Ci-Point-v0.7.2.apk
-          sha256sum delivery/Ci-Point-v0.7.2.apk
+          case "$GITHUB_REF" in
+            refs/tags/ci-point-v*) ;;
+            *)
+              echo "Refusing to publish a GitHub release from $GITHUB_REF"
+              exit 1
+              ;;
+          esac
+          if [[ "$GITHUB_EVENT_NAME" != "push" ]]; then
+            echo "Refusing to publish a GitHub release from event $GITHUB_EVENT_NAME"
+            exit 1
+          fi
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#ci-point-v}"
+          mv delivery/app-release.apk "delivery/Ci-Point-v${VERSION}.apk"
+          sha256sum "delivery/Ci-Point-v${VERSION}.apk"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; refusing to replace an immutable versioned APK."
             exit 0
           fi
-          gh release create "$TAG" delivery/Ci-Point-v0.7.2.apk \
+          gh release create "$TAG" "delivery/Ci-Point-v${VERSION}.apk" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$TARGET_SHA" \
-            --title "Ci Point v0.7.2" \
-            --notes "Verified Android 0.7.2 full Ci Point build: persistent Runtime operation binding, universal overlay Context/Confirm/Result projection, verified background release delivery, one-click installer handoff, offline-first local registry, Android 35 runtime smoke, and hardened release."
+            --title "Ci Point v${VERSION}" \
+            --notes "Verified Android ${VERSION} Ci Point build, published only from tag ${TAG}."

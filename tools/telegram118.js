@@ -1,5 +1,5 @@
 'use strict';
-// Synthetic contact only. One private local journal, no HTTP registration,
+// Synthetic contact only. Private local journal, optional isolated shared registry, no HTTP registration,
 // public runtime, worker, provider credentials or network fallback.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -26,12 +26,12 @@ function unseal(key, identity, value) {
   return JSON.parse(Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]));
 }
 
-function privateRuntime(directory) {
+function privateRuntime(directory, newTaskId) {
   const memoryFilePath = path.join(directory, 'contact.jsonl');
   const stat = fs.lstatSync(memoryFilePath);
   if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid() || stat.mode & 0o077)
     throw new Error('Unsafe journal');
-  return new CiOrchestrator({ memoryFilePath, isolated: true });
+  return new CiOrchestrator({ memoryFilePath, isolated: true, newTaskId });
 }
 
 function matchesReceipt(receipt, request, botId) {
@@ -42,7 +42,7 @@ function matchesReceipt(receipt, request, botId) {
     m.reply_to_message?.message_id === request.reply_parameters.message_id && m.text === request.text;
 }
 
-function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTelegram }) {
+function isolatedContact({ directory, key, config, registry, reserveSpend, mockGpt, mockTelegram }) {
   if (!Buffer.isBuffer(key) || key.length !== 32 ||
       ![reserveSpend, mockGpt, mockTelegram].every(fn => typeof fn === 'function'))
     throw new Error('Private key and mock transports required');
@@ -62,7 +62,7 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
           throw new Error('Unsafe directory');
         fs.mkdirSync(lock, { mode: 0o700 });
         locked = true;
-        return privateRuntime(directory);
+        return privateRuntime(directory, registry?.operationId);
       }
       try {
         return await handle(header, input, acquire);
@@ -79,10 +79,12 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
     const replyRef = messageId => crypto.createHmac('sha256', refKey)
       .update(JSON.stringify([String(config.botId), m.chat.id, m.message_thread_id,
         m.from.id, messageId])).digest('hex');
-    let ci, parent;
+    let ci, parent, lookup;
     const admission = admitTelegram({ ...config, ownsReply(messageId) {
-      ci = acquire();
       const ref = replyRef(messageId);
+      // Only a provisional candidate until the async receipt lookup below.
+      if (registry) { lookup = ref; return true; }
+      ci = acquire();
       parent = [...ci.tasks.values()].find(t => t.status === S.COMPLETED &&
         t.result?.replyRef === ref && t.verification.status === 'verified');
       return !!parent;
@@ -92,6 +94,14 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
       return { status: 200, code: 'ignored' };
 
     const { idempotencyKey, intent, returnAddress } = admission.envelope;
+    if (lookup) {
+      const row = await registry.findVerified(lookup);
+      if (!row) return { status: 200, code: 'ignored' };
+      parent = unseal(key, 'verified:' + row.id, row.snapshot);
+      if (parent.id !== row.id || parent.status !== S.COMPLETED ||
+          parent.verification.status !== 'verified' || parent.result.replyRef !== lookup)
+        throw new Error('Invalid shared receipt');
+    }
     ci ??= acquire();
     if (ci.idempotency.has(idempotencyKey)) return { status: 200, code: 'duplicate' };
     let context = null;
@@ -106,14 +116,24 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
     if (format(intent).length > 4096) return { status: 413, code: 'context_limit' };
 
     // The transport key selects one Ci UUID. Only that UUID authorizes dispatch.
-    const task = ci.createTask({ idempotencyKey, type: 'intent',
+    const payload = { idempotencyKey, type: 'intent',
       signal: seal(key, idempotencyKey, { senderId: m.from.id, intent, returnAddress }),
       permissionLevel: PERMISSION_LEVELS.L1_DRAFT, parentId: parent?.id ?? null,
-      requiredVerifiers: ['gpt', 'telegram'], maxVerificationRetries: 0
-    }, 'telegram.mock', false);
+      requiredVerifiers: ['gpt', 'telegram'], maxVerificationRetries: 0 };
+    const sharedId = registry?.operationId(idempotencyKey);
+    if (registry && !await registry.claim(sharedId, seal(key, 'claim:' + sharedId, {
+      signal: payload.signal, idempotencyKey, parentId: payload.parentId,
+      model: 'mock', maxOutputTokens: 512, maxCalls: 1
+    }))) return { status: 200, code: 'duplicate' };
+    const task = ci.createTask(payload, 'telegram.mock', false);
     const operationId = task.id;
-    function finish(status, patch = {}) {
+    if (registry && operationId !== sharedId) throw new Error('Operation identity mismatch');
+    async function finish(status, patch = {}) {
       ci.transition(task, status, patch);
+      if (registry) await registry.finish(operationId, status,
+        task.result?.replyRef, seal(key, (status === S.COMPLETED ? 'verified:' : 'terminal:') + operationId,
+          { id: task.id, status, verification: task.verification, result: task.result,
+            idempotencyKey, payload: { signal: payload.signal } }));
       return { status: 200, code: status, operationId };
     }
     if (task.status !== S.WAITING_PERMISSION || !task.permissionDecision.startsWith('ALLOWED:') ||
@@ -123,7 +143,7 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
     const input = format(signal.intent);
     // Under the writer lock, persist the grant and its exact route before dispatch.
     // A restart after this boundary requires reconciliation, even without a receipt.
-    let dispatched = false;
+    let dispatched = false, storageFailure = false;
     const gpt = await requestGpt({ operation: { id: operationId, intent: input },
       model: 'mock', apiKey: 'synthetic',
       async reserveSpend(grant) {
@@ -137,6 +157,11 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
           idempotencyKey, parentId: task.payload.parentId });
         ci.transition(task, S.RUNNING, { reservation: { operationId, route,
           model: grant.model, maxOutputTokens: grant.maxOutputTokens, maxCalls: 1 } });
+        if (registry) {
+          storageFailure = true;
+          await registry.authorize(operationId, seal(key, 'grant:' + operationId, task.reservation));
+          storageFailure = false;
+        }
         return { authorized: true, operationId };
       },
       fetchImpl(url, options) {
@@ -145,6 +170,7 @@ function isolatedContact({ directory, key, config, reserveSpend, mockGpt, mockTe
         dispatched = true;
         return mockGpt(operationId, url, options);
       } });
+    if (storageFailure) throw new Error('Unconfirmed reservation');
     if (gpt.state === 'BLOCKED') return finish(S.BLOCKED);
     if (gpt.state !== 'RESULT_RECEIVED' || gpt.operationId !== operationId ||
         !gpt.responseId || gpt.text.length > 4096) return finish(S.UNKNOWN);

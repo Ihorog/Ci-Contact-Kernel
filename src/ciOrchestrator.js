@@ -69,6 +69,7 @@ class CiOrchestrator {
     this.rehydrateTasksFromMemory();
 
     // Private test runtimes must not replace shared handlers or emit task snapshots.
+    this.newTaskId = options.isolated && typeof options.newTaskId === 'function' ? options.newTaskId : nextId;
     this.hub = options.isolated ? null : ciHub;
     this.hub?.registerModule('orchestrator', {
       createTask: this.createTask.bind(this),
@@ -194,7 +195,7 @@ class CiOrchestrator {
     const approvalPolicy = input.approvalPolicy || null;
 
     const task = {
-      id: nextId(),
+      id: this.newTaskId(idempotencyKey),
       createdAt: timestamp,
       updatedAt: timestamp,
       source,

@@ -1,0 +1,83 @@
+name: Ci cloud record proof
+
+on:
+  pull_request:
+    paths: ['.github/workflows/ci-cloud-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/ci-cloud-proof.yml']
+
+permissions: {}
+concurrency: ci-cloud-proof-20261213
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify one fixed fact with readback (simulation on pull requests)
+        shell: python
+        env:
+          LIVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          LINK_TOKEN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && (secrets.CI_LINK_TOKEN || secrets.CI_MCP_TOKEN) || '' }}
+        run: |
+          import http.client
+          import json
+          import os
+          import time
+          import uuid
+
+          live = os.environ['LIVE'] == 'true'
+          token = os.environ['LINK_TOKEN'].strip()
+          # Never vary the key across retries or reruns of this proof.
+          fact = {'signalId': 'e54f6c90-b1f3-4aba-a800-138b419fd733',
+                  'type': 'fact', 'message': 'Ci cloud queue proof 2026-12-13'}
+
+          def call(path, data=None):
+              conn = http.client.HTTPSConnection('ci-contact-kernel.vercel.app', timeout=10)
+              try:
+                  conn.request('GET' if data is None else 'POST', path,
+                               None if data is None else json.dumps(data),
+                               {'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+                  response = conn.getresponse()
+                  if response.status not in ((200,) if data is None else (200, 201)):
+                      raise SystemExit('Cloud API HTTP ' + str(response.status))
+                  return json.loads(response.read(65536))['task']
+              finally:
+                  conn.close()
+
+          def verify(request, pause):
+              task_id = str(uuid.UUID(request('/ci/task', fact)['id']))
+              for _ in range(12):
+                  task = request('/ci/task/' + task_id)
+                  if task['id'] != task_id or task['signalId'] != fact['signalId'] or task['payload'] not in (fact, dict(fact, source='task')):
+                      raise ValueError('Readback mismatch')
+                  if task['status'] == 'QUEUED':
+                      pause(2)
+                      continue
+                  if (task['status'] != 'COMPLETED' or task['verification']['status'] != 'verified'
+                          or task['classification'] != 'fact' or task['result']['outcome'] != 'ok'):
+                      raise ValueError('Fact not verified')
+                  return task_id
+              raise TimeoutError('Queue still pending')
+
+          if live:
+              if not token:
+                  raise SystemExit('Missing Ci Link secret')
+              print('Verified cloud fact ' + verify(call, time.sleep))
+          else:
+              if token:
+                  raise SystemExit('Unexpected credential')
+              task = dict(id=str(uuid.uuid4()), signalId=fact['signalId'], payload=dict(fact, source='task'),
+                          verification={'status': 'verified'}, classification='fact',
+                          result={'outcome': 'ok'}, status='COMPLETED')
+              replies = iter([task, dict(task, status='QUEUED'), task])
+              assert verify(lambda *args: next(replies), lambda _: None) == task['id']
+              for bad in [dict(task, status='BLOCKED'), dict(task, payload={}),
+                          dict(task, verification={'status': 'blocked'})]:
+                  try:
+                      verify(lambda *args: bad, lambda _: None)
+                  except ValueError:
+                      continue
+                  raise SystemExit('Invalid result accepted')
+              print('Simulation passed')

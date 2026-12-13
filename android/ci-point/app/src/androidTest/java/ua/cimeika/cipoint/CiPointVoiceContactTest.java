@@ -31,13 +31,19 @@ public final class CiPointVoiceContactTest {
         List<android.content.Intent> attempts = new ArrayList<>();
         Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
         Context isolated = new ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return this; }
             @Override public void startActivity(android.content.Intent intent) {
                 attempts.add(intent);
-                if (intent.getPackage() != null) throw new android.content.ActivityNotFoundException();
+                if (intent.getPackage() != null && attempts.size() == 1)
+                    throw new android.content.ActivityNotFoundException();
             }
         };
-        assertEquals("accepted_web", new ChatGptAndroidAdapter(isolated).openVoice());
+        ChatGptAndroidAdapter adapter = new ChatGptAndroidAdapter(isolated);
+        assertEquals("accepted_web", adapter.openVoice());
         assertEquals(2, attempts.size());
+        assertEquals("accepted_app", adapter.openVoice());
+        assertEquals(3, attempts.size());
+        assertEquals("com.openai.chatgpt", attempts.get(2).getPackage());
         assertEquals("com.openai.chatgpt", attempts.get(0).getPackage());
         assertNull(attempts.get(1).getPackage());
         for (android.content.Intent intent : attempts) {

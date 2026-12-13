@@ -58,9 +58,6 @@ jobs:
           jq 'del(.routes)' wrangler.jsonc > wrangler.existing-routes.json
           npx wrangler deploy --config wrangler.existing-routes.json
 
-      - name: Verify Ci Point action route
-        run: curl --fail --silent --show-error --retry 3 https://cimeika.com.ua/ci-point/action/ -o /dev/null
-
       - name: Configure Ci Link secret
         shell: bash
         run: |
@@ -88,3 +85,11 @@ jobs:
           jq -e '.status == "ok" and .workerActive == true' /tmp/ci-status.json >/dev/null
           jq -e '.ok == true and .link.state == "VERIFIED_CONTACT" and .link.durableSnapshot == true and .evidence.requestAccepted == true' /tmp/ci-link.json >/dev/null
           echo 'Ci Link production verification passed.'
+
+      - name: Verify Ci Point action route
+        if: always()
+        run: |
+          curl --fail --silent --show-error --retry 3 -D /tmp/action-headers https://cimeika.com.ua/ci-point/action/ -o /dev/null || {
+            grep -Ei '^(HTTP/|cf-mitigated:|cf-ray:|content-type:|server:)' /tmp/action-headers
+            exit 1
+          }

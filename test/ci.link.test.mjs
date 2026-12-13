@@ -146,3 +146,19 @@ test('a failed snapshot read cannot overwrite prior context', async () => {
   assert.equal(response.status, 503);
   assert.equal(writes, 0);
 });
+
+test('Ci Link source labels cannot turn a status query into a deployment or authorize one', async () => {
+  for (const [intent, classification, status] of [
+    ['Перевір актуальний стан Ci', 'fact', 'COMPLETED'],
+    ['Deploy a release', 'deploy_action', 'BLOCKED'],
+  ]) {
+    const response = await worker.fetch(new Request('https://example.test/ci', {
+      method: 'POST', headers: authHeaders(),
+      body: JSON.stringify({ source: 'github.actions.deploy', intent }),
+    }), makeEnv());
+    const { task } = await response.json();
+    assert.equal(task.source, 'ci.link:github.actions.deploy');
+    assert.equal(task.classification, classification);
+    assert.equal(task.status, status);
+  }
+});

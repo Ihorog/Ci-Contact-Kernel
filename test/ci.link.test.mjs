@@ -115,3 +115,34 @@ test('Ci Link carries intent through the existing Ci control plane', async () =>
   assert.equal(body.evidence.taskId, body.task.id);
   assert.equal(body.evidence.verification.status, 'verified');
 });
+
+test('dedicated KV restores the snapshot in another session without rewriting it', async () => {
+  const store = makeKv();
+  const data = { mode: 'sync', principal: 'probe', surface: { marker: 'persisted' } };
+  const result = await worker.fetch(new Request('https://example.test/ci', {
+    method: 'POST', headers: authHeaders(), body: JSON.stringify(data),
+  }), { ...makeEnv(), CI_LINK_KV: store });
+  assert.equal(result.status, 200);
+  const env = { ...makeEnv(), CI_LINK_KV: { get: store.get, put: assert.fail } };
+  for (const principal of ['probe', 'other']) {
+    const response = await worker.fetch(new Request('https://example.test/ci', {
+      headers: authHeaders({ 'x-ci-principal': principal }),
+    }), env);
+    const body = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(body.link.durableSnapshot, principal === 'probe');
+    assert.deepEqual(body.surface, principal === 'probe' ? data.surface : null);
+  }
+});
+
+test('a failed snapshot read cannot overwrite prior context', async () => {
+  let writes = 0;
+  const response = await worker.fetch(new Request('https://example.test/ci', {
+    method: 'POST', headers: authHeaders(), body: '{"mode":"sync"}',
+  }), { ...makeEnv(), CI_LINK_KV: {
+    async get() { throw new Error('offline'); },
+    async put() { writes++; },
+  } });
+  assert.equal(response.status, 503);
+  assert.equal(writes, 0);
+});

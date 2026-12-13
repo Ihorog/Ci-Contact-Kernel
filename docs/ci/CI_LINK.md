@@ -31,9 +31,10 @@ The server removes fields whose names indicate secrets, tokens, passwords, cooki
 authorization data, API/private keys or credentials. Hidden system/developer instructions
 must never be sent.
 
-The most recent safe snapshot is stored under the authenticated principal in `CI_MEMORY_KV`
-with a 30-day TTL. Every successful contact refreshes `lastSeenAt`; a supplied snapshot also
-refreshes `lastSnapshotAt`.
+The most recent safe snapshot is stored in `CI_LINK_KV` under a logical principal label for 30 days.
+Older deployments can use `CI_MEMORY_KV` when no dedicated binding is configured.
+Contact and sync refresh `lastSeenAt`. A supplied snapshot refreshes `lastSnapshotAt`.
+Status reads leave the snapshot and its expiry unchanged.
 
 ## Modes
 
@@ -71,3 +72,15 @@ Ci Link is ACTIVE only when all of the following are evidenced:
 5. an intent contact returns a Ci task and verification evidence.
 
 Until then the repository implementation is READY/PENDING DEPLOYMENT, not a verified live link.
+
+## ChatGPT contact in CI-MIXER-001
+
+The contact template lives in `config/ci-link.manifest.json`. The authenticated operator
+supplies the declaration plus the live operation's `evidenceRef` (memory receipt) and
+`expiresAt` (bounded by OAuth and the server grant). The trusted intake independently
+validates the grant, task, signal and journal. It rejects changes to the declared port,
+transport, return or storage references for this contact.
+
+An admitted contact remains an inactive candidate. Publishing the manifest, probing
+the Worker and validating a native operator are separate operations. A deployment
+probe uses a unique principal and never refreshes the owner's snapshot.

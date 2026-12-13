@@ -1,9 +1,11 @@
+import manifest from '../config/ci-link.manifest.json' with { type: 'json' };
+
 const LINK_KEY_PREFIX = 'ci_link:';
-const LINK_TTL_SECONDS = 60 * 60 * 24 * 30;
+const LINK_TTL_SECONDS = manifest.resources[manifest.declaration.resourceRef].ttlSeconds;
 const MAX_BODY_BYTES = 65_536;
 const MAX_SURFACE_BYTES = 32_768;
-const CONTRACT = 'ci-link/v1';
-const COORDINATE = 'CI.LINK';
+const CONTRACT = manifest.contract;
+const COORDINATE = manifest.coordinate;
 const SENSITIVE_KEY = /(token|secret|password|authorization|cookie|api[-_]?key|private[-_]?key|credential)/i;
 
 function responseHeaders(extra = {}) {
@@ -124,11 +126,8 @@ async function saveLinkState(principal, state, env) {
 async function loadLinkState(principal, env) {
   const kv = kvBinding(env);
   if (!kv) return null;
-  try {
-    return await kv.get(`${LINK_KEY_PREFIX}${principal}`, { type: 'json' });
-  } catch {
-    return null;
-  }
+  // An unavailable store must never be mistaken for an empty session.
+  return kv.get(`${LINK_KEY_PREFIX}${principal}`, { type: 'json' });
 }
 
 async function readResponse(response) {
@@ -178,13 +177,18 @@ export async function handleCiLink(request, env = {}, baseFetch) {
   }
 
   const principal = normalizePrincipal(payload.principal || request.headers.get('x-ci-principal'));
-  const previous = await loadLinkState(principal, env);
+  let previous;
+  try {
+    previous = await loadLinkState(principal, env);
+  } catch {
+    return json({ error: 'ci_link_storage_unavailable' }, 503);
+  }
   const requestedMode = String(payload.mode || 'contact');
   const mode = request.method === 'GET'
     ? 'status'
     : ['contact', 'sync', 'status'].includes(requestedMode) ? requestedMode : 'contact';
 
-  const rawSurface = payload.surface ?? payload.snapshot ?? payload.coordinateMap;
+  const rawSurface = mode === 'status' ? null : payload.surface ?? payload.snapshot ?? payload.coordinateMap;
   let surface = previous?.surface || null;
   let acceptedSurface = false;
   if (rawSurface && typeof rawSurface === 'object' && !Array.isArray(rawSurface)) {
@@ -205,7 +209,7 @@ export async function handleCiLink(request, env = {}, baseFetch) {
     lastSnapshotAt: acceptedSurface ? now : previous?.lastSnapshotAt || null,
     surface,
   };
-  const durable = await saveLinkState(principal, state, env);
+  const durable = mode === 'status' ? Boolean(previous?.surface) : await saveLinkState(principal, state, env);
 
   const statusResponse = await baseFetch(localRequest(request, '/ci/status'));
   const ciStatus = await readResponse(statusResponse);

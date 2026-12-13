@@ -21,6 +21,8 @@
     "express": "^5.2.1"
   },
   "devDependencies": {
+    "esbuild": "0.28.1",
+    "miniflare": "5.20260828.0-alpha",
     "supertest": "^7.2.2",
     "wrangler": "4.127.1"
   }

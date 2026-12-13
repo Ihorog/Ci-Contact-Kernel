@@ -5,7 +5,20 @@ description: Coordinate verified Ci state, relations, memory, planning and safe 
 
 Use this skill when the user asks about the current Ci/Cimeika state, local home-system facts, devices, network, storage, memory, dependencies, changes, verification, planning, or a safe action.
 
-## Operating order
+## Independent contact
+
+For “@Ci Шо в нас”, “Шо в нас” and general status requests call `ci_status` on
+`ci-contact` first. Report the timestamp, runtime and scope returned by the
+Worker. If unavailable, report the actual failure. Never infer local health.
+Use `ci_state` for tasks and `ci_verify` for evidence by task ID.
+Resume an authorized `ci_resolve` with the original signalId and payload.
+Never use the JSON-RPC request ID as the process ID.
+
+## Local operations only
+
+Use the following workflow only for a relevant local operation when its
+authenticated operator is available. Orange and CIHUB are optional.
+
 
 1. Resolve the request against the current Ci state before proposing changes.
 2. Prefer `ci_state` for a concise ACTUAL summary and `ci_structure` for the coordinated graph.

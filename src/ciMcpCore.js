@@ -1,6 +1,6 @@
 'use strict';
 
-const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26'];
+const SUPPORTED_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'];
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const DEFAULT_CONTROL_PLANE_URL = 'https://ciplus.cimeika.com.ua';
 const DEFAULT_ALLOWED_ORIGINS = new Set([
@@ -109,7 +109,7 @@ const READ_TOOLS = [
   readTool(
     'ci_status',
     'Ci+ status',
-    'Read the current Ci+ control-plane runtime status. This does not change state.',
+    'For “@Ci Шо в нас” or a general status question call ci_status first. Read current Worker status without contacting local operators. This does not change state.',
     { type: 'object', properties: {}, additionalProperties: false },
   ),
   readTool(
@@ -148,7 +148,11 @@ const WRITE_TOOLS = [
     {
       type: 'object',
       properties: {
-        signal: { type: 'object', description: 'Signal/context payload to classify and route.', additionalProperties: true },
+        signal: {
+          type: 'object', description: 'Reuse the same signalId and payload to resume a process.',
+          properties: { signalId: { type: 'string', pattern: '^[a-zA-Z0-9._:-]{1,128}$' } },
+          required: ['signalId'], additionalProperties: true,
+        },
       },
       required: ['signal'],
       additionalProperties: false,
@@ -272,7 +276,12 @@ async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl }) 
     if (!args.signal || typeof args.signal !== 'object' || Array.isArray(args.signal)) {
       return toolResult({ error: 'signal must be an object' }, true);
     }
+    if (typeof args.signal.signalId !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(args.signal.signalId)) {
+      return toolResult({ error: 'stable signalId required' }, true);
+    }
     const signal = { ...args.signal, source: args.signal.source || 'gpt.mcp' };
+    delete signal.permissions;
+    delete signal.permissionLevel;
     const result = await controlPlaneRequest({
       fetchImpl,
       baseUrl,
@@ -321,7 +330,7 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
   const id = Object.prototype.hasOwnProperty.call(message, 'id') ? message.id : undefined;
   const method = typeof message.method === 'string' ? message.method : '';
 
-  if (id === undefined && method === 'notifications/initialized') {
+  if (id === undefined) {
     return { httpStatus: 202, notification: true, response: null };
   }
 
@@ -340,7 +349,7 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
           title: 'Ci+ Connector',
           version: '0.1.0',
         },
-        instructions: 'Ci+ is the control authority. MCP is only an adapter. Permission, approval, risk, execution and verification gates remain server-side and fail closed.',
+        instructions: 'For “Шо в нас” call ci_status directly. Never infer operator health from contact status. Ci+ is the control authority. MCP is only an adapter. Permission, approval, risk, execution and verification gates remain server-side and fail closed.',
       }),
     };
   }
@@ -370,18 +379,18 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
       return { httpStatus: 200, response: jsonRpcError(id, -32602, `Unknown tool: ${name || '(empty)'}`) };
     }
     try {
+      if (['ci_verify', 'ci_execute', 'ci_state'].includes(name) && args.task_id != null
+          && (typeof args.task_id !== 'string' || !/^[a-zA-Z0-9_:-][a-zA-Z0-9_.:-]{0,127}$/.test(args.task_id))) {
+        return { httpStatus: 200, response: jsonRpcError(id, -32602, 'Invalid task_id') };
+      }
       const result = await executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl });
       return { httpStatus: 200, response: jsonRpcResult(id, result) };
-    } catch (error) {
+    } catch {
       return {
         httpStatus: 200,
-        response: jsonRpcResult(id, toolResult({ error: 'Ci+ MCP tool call failed.', detail: String(error?.message || error).slice(0, 500) }, true)),
+        response: jsonRpcResult(id, toolResult({ error: 'Ci+ MCP tool call failed.' }, true)),
       };
     }
-  }
-
-  if (id === undefined) {
-    return { httpStatus: 202, notification: true, response: null };
   }
 
   return { httpStatus: 200, response: jsonRpcError(id, -32601, `Method not found: ${method || '(empty)'}`) };

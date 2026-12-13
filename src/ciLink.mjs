@@ -108,7 +108,7 @@ async function readJson(request) {
 }
 
 function kvBinding(env = {}) {
-  const kv = env.CI_MEMORY_KV;
+  const kv = env.CI_LINK_KV ?? env.CI_MEMORY_KV;
   return kv && typeof kv.get === 'function' && typeof kv.put === 'function' ? kv : null;
 }
 

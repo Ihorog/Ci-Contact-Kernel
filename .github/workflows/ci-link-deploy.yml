@@ -50,7 +50,16 @@ jobs:
           test -n "$LINK_TOKEN" || { echo 'CI_LINK_TOKEN or CI_MCP_TOKEN is not configured'; exit 2; }
 
       - name: Deploy Ci+ Worker
-        run: npx wrangler deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The production routes are managed separately via the zone API.
+          # Do not replace account-wide routes with a zone-scoped token.
+          jq 'del(.routes)' wrangler.jsonc > wrangler.existing-routes.json
+          npx wrangler deploy --config wrangler.existing-routes.json
+
+      - name: Verify Ci Point action route
+        run: curl --fail --silent --show-error --retry 3 https://cimeika.com.ua/ci-point/action/ -o /dev/null
 
       - name: Configure Ci Link secret
         shell: bash

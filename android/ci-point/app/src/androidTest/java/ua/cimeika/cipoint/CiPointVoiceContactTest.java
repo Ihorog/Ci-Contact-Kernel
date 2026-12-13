@@ -27,6 +27,26 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class CiPointVoiceContactTest {
+    @Test public void cloudStatusOnlySpeaksVerifiedReads() throws Exception {
+        assertTrue(CiContactPresentation.asksForStatus("Сі, шо в нас?"));
+        assertTrue(CiContactPresentation.asksForStatus("Що в нас"));
+        assertFalse(CiContactPresentation.asksForStatus("Сі, що в нас і замов воду"));
+        assertFalse(CiContactPresentation.asksForStatus("контакт"));
+        JSONObject data = new JSONObject().put("status", "ok").put("workerActive", true)
+                .put("runtime", "cloudflare-workers").put("timestamp", "2026-12-13T08:17:38.119Z");
+        JSONObject reply = new JSONObject().put("tool", "ci_status").put("isError", false).put("result", data);
+        JSONObject result = CiContactPresentation.cloudStatus(reply);
+        assertTrue(CiContactPresentation.speakableAnswer(result));
+        assertTrue(result.getString("answer").contains("08:17:38 UTC"));
+        data.put("workerActive", false);
+        try {
+            CiContactPresentation.cloudStatus(reply);
+            fail("inactive Worker must not announce success");
+        } catch (IllegalStateException expected) {
+            assertEquals("unverified_status", expected.getMessage());
+        }
+    }
+
     @Test public void absentContactIsNotPresentedAsAnAnswer() throws Exception {
         JSONObject status = CiContactPresentation.status(CiContactPresentation.NO_LINK);
         assertEquals(CiContactPresentation.NO_LINK, status.getString("contact_status"));

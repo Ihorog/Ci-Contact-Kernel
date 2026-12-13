@@ -279,6 +279,9 @@
     #file-name { font-size: 0.8rem; color: var(--text-dim); }
 
     /* voice */
+    #text-btn { min-width: 44px; min-height: 44px; font-size: 1.35rem; }
+    #voice-reply:empty { display: none; }
+    #voice-reply { display: block; margin-bottom: .75rem; }
     #voice-btn { position: relative; }
     #voice-btn.active { color: var(--critical); border-color: var(--critical); }
 
@@ -443,11 +446,11 @@
 <body>
   <main class="app" role="main">
 
-    <!-- Logo: single click = text contact, double click = voice contact -->
+
     <button
       id="ci-logo-btn"
-      aria-label="Ci+ — натисніть для текстового контакту, подвійний клік для голосового"
-      title="Одинарний клік — текстовий контакт · Подвійний клік — голосовий контакт"
+      type="button" aria-pressed="false" aria-label="Голосовий контакт із Ci"
+      title="Натисніть, щоб говорити. Ще раз — зупинити."
     >
       <img
         id="ci-logo-img"
@@ -458,6 +461,7 @@
       <span id="ci-logo-missing" class="logo-missing" hidden>ci-mark-dark.png<br>не підключено</span>
     </button>
 
+    <button type="button" id="text-btn" aria-label="Текстовий контакт" title="Написати Ci">⌨</button>
     <div id="state-badge" role="status" aria-live="polite">спокій</div>
 
     <aside id="vodyanyi-shell" aria-label="Водяний">
@@ -480,6 +484,7 @@
     <!-- Text contact panel -->
     <section id="contact-panel" aria-label="Текстовий контакт">
       <h2>Ci+ контакт</h2>
+      <output id="voice-reply" aria-live="polite"></output>
 
       <textarea
         id="signal-input"
@@ -501,7 +506,7 @@
       </div>
 
       <div class="row">
-        <button id="voice-btn" type="button" title="Голосовий контакт (або подвійний клік на логотип)">🎙 Голос</button>
+        <button id="voice-btn" type="button" title="Голосовий контакт">🎙 Голос</button>
         <button class="primary" id="send-btn" type="button">Передати сигнал</button>
         <button id="close-btn" type="button">Закрити</button>
       </div>
@@ -667,68 +672,143 @@
 
     /* ── speech recognition ── */
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    let recognition = null;
+    let voice = null;
+    const logo = $('ci-logo-btn');
+    const reply = $('voice-reply');
 
-    if (SpeechRecognition) {
-      recognition = new SpeechRecognition();
-      recognition.lang = 'uk-UA';
-      recognition.interimResults = false;
-
-      recognition.addEventListener('start', () => {
-        $('ci-logo-btn').classList.add('listening');
-        $('voice-btn').classList.add('active');
-        setState('listening');
-      });
-      recognition.addEventListener('end', () => {
-        $('ci-logo-btn').classList.remove('listening');
-        $('voice-btn').classList.remove('active');
-        setState('rest');
-      });
-      recognition.addEventListener('result', (e) => {
-        const transcript = e.results[0][0].transcript;
-        $('signal-input').value = transcript;
-        $('signal-input').focus();
-        routeVodyanyiConversation(transcript);
-      });
-      recognition.addEventListener('error', (e) => {
-        showError(`Голос: ${e.error}`);
-      });
-    } else {
-      $('voice-btn').disabled = true;
-      $('voice-btn').title = 'канал не підключено';
+    function voiceActive(active) {
+      logo.classList.toggle('listening', active);
+      logo.setAttribute('aria-pressed', String(active));
+      $('voice-btn').classList.toggle('active', active);
     }
 
-    function startVoice() {
-      if (!recognition) { showError('Голосовий канал не підключено у цьому браузері.'); return; }
-      if (!$('s-voice').checked) { showError('Голос вимкнено в налаштуваннях.'); return; }
-      openPanel();
-      recognition.start();
+    function stopVoice() {
+      const session = voice;
+      if (!session) return;
+      voice = null;
+      session.controller.abort();
+      if (!session.ended) session.recognition?.abort();
+      if (session.speech) window.speechSynthesis.cancel();
+      voiceActive(false);
+      reply.textContent = '';
+      setState('rest');
     }
 
-    /* ── logo click/dblclick ── */
-    let clickTimer = null;
-
-    $('ci-logo-btn').addEventListener('click', () => {
-      if (clickTimer) {
-        clearTimeout(clickTimer);
-        clickTimer = null;
-        startVoice();
-      } else {
-        clickTimer = setTimeout(() => {
-          clickTimer = null;
-          openPanel();
-        }, 260);
+    async function readVoiceStatus(session) {
+      setState('verifying');
+      const timer = setTimeout(() => session.controller.abort(), 10000);
+      try {
+        const response = await fetch('/ci/neuro', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ intent: 'status' }), signal: session.controller.signal,
+          credentials: 'omit', redirect: 'error'
+        });
+        if (!response.ok) throw new Error();
+        const { tool, isError, result } = await response.json();
+        if (voice !== session) return;
+        if (tool !== 'ci_status' || isError !== false || result?.status !== 'ok'
+            || result.workerActive !== true || typeof result.timestamp !== 'string'
+            || !Number.isFinite(Date.parse(result.timestamp))) throw new Error();
+        const time = new Date(result.timestamp).toISOString().slice(11, 19);
+        reply.textContent = 'Сі на зв’язку. Час відповіді сервера ' + time + ' UTC.';
+        setState('confirmed');
+      } catch {
+        if (voice !== session) return;
+        voice = null;
+        setState('error');
+        showError('Не вдалося перевірити стан Ci. Спробуйте ще раз.');
+        return;
+      } finally {
+        clearTimeout(timer);
       }
-    });
+      function silent() {
+        if (voice !== session) return;
+        voice = null;
+        showError('Озвучення недоступне. Відповідь показано на екрані.');
+      }
+      if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return silent();
+      try {
+        const speech = session.speech = new SpeechSynthesisUtterance(reply.textContent);
+        speech.lang = 'uk-UA';
+        speech.onend = () => { if (voice === session) voice = null; };
+        speech.onerror = silent;
+        window.speechSynthesis.speak(speech);
+      } catch { silent(); }
+    }
+
+    function startVoice(event) {
+      if (voice) return stopVoice();
+      clearError();
+      reply.textContent = '';
+      const fromLogo = event.currentTarget === logo;
+      if (!SpeechRecognition || !$('s-voice').checked) {
+        openPanel();
+        showError(SpeechRecognition ? 'Голос вимкнено в налаштуваннях.' : 'Браузер не підтримує голосове введення.');
+        return;
+      }
+      openPanel(false);
+      const session = voice = { controller: new AbortController() };
+      try {
+        const recognition = session.recognition = new SpeechRecognition();
+        recognition.lang = 'uk-UA';
+        recognition.continuous = false;
+        recognition.interimResults = false;
+        recognition.onstart = () => {
+          if (voice !== session) return;
+          voiceActive(true);
+          setState('listening');
+        };
+        recognition.onresult = e => {
+          if (voice === session) session.text = e.results[0][0].transcript.trim();
+        };
+        recognition.onerror = e => {
+          if (voice !== session) return;
+          voice = null;
+          voiceActive(false);
+          setState('error');
+          showError(['not-allowed', 'service-not-allowed'].includes(e.error)
+            ? 'Немає доступу до мікрофона. Можна написати повідомлення.'
+            : 'Не вдалося розпізнати голос. Спробуйте ще раз.');
+        };
+        recognition.onend = () => {
+          if (voice !== session || session.ended) return;
+          session.ended = true;
+          voiceActive(false);
+          const text = session.text;
+          if (text && /^(?:(?:@?ci|сі|си)[,!.]?\s+)?(?:[шщ]о\s+в\s+нас|статус|стан\s+(?:сі|ci))[?!.]*$/iu.test(text)) {
+            return readVoiceStatus(session);
+          }
+          voice = null;
+          setState('noticed');
+          if (!text) return showError('Не почув запиту. Спробуйте ще раз.');
+          const input = $('signal-input');
+          input.value = input.value ? input.value + ' ' + text : text;
+          // A logo tap permits a status read only. Other intents remain drafts.
+          if (!fromLogo) routeVodyanyiConversation(text);
+        };
+        recognition.start();
+      } catch {
+        voice = null;
+        voiceActive(false);
+        setState('error');
+        showError('Не вдалося запустити мікрофон. Можна написати повідомлення.');
+      }
+    }
+
+    logo.addEventListener('click', startVoice);
+    $('text-btn').addEventListener('click', () => { stopVoice(); openPanel(); });
+    $('s-voice').addEventListener('change', stopVoice);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopVoice(); });
 
     /* ── panel ── */
-    function openPanel() {
+    function openPanel(focus = true) {
       const panel = $('contact-panel');
       panel.classList.add('open');
       setState('noticed');
-      $('signal-input').focus();
+      if (focus) $('signal-input').focus();
     }
     function closePanel() {
+      stopVoice();
       $('contact-panel').classList.remove('open');
       setState('rest');
     }
@@ -990,6 +1070,7 @@
 
     /* ── send signal ── */
     async function sendSignal() {
+      stopVoice();
       clearError();
       const text = $('signal-input').value.trim();
       if (!text && !attachedFile) { showError('Введіть повідомлення або прикріпіть файл.'); return; }

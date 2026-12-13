@@ -52,6 +52,7 @@ android {
         buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL',
                 quoteBuildConfig(ciOperatorHealthUrl)
         buildConfigField 'String', 'CI_AUTH_PUBLIC_KEY', '"sb_publishable_HjsI0fzgIXuY1Oqh9qgReg_UNRJAmNM"'
+        buildConfigField 'String', 'CI_STATUS_URL', '"https://ciplus.cimeika.com.ua/ci/neuro"'
         buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL',
                 quoteBuildConfig(ciCloudSignalUrl)
         buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'false'
@@ -79,6 +80,7 @@ android {
         }
         synthetic {
             initWith debug
+            buildConfigField 'String', 'CI_STATUS_URL', '""'
             applicationIdSuffix '.synthetic'
             buildConfigField 'String', 'CI_WEB_ORIGIN', '"http://127.0.0.1:18791"'
             buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'true'
@@ -88,6 +90,7 @@ android {
         }
         field {
             initWith debug
+            buildConfigField 'String', 'CI_STATUS_URL', '""'
             applicationIdSuffix '.field'
             debuggable false
             manifestPlaceholders = [ciAppLabel: 'Ci · Перевірка']

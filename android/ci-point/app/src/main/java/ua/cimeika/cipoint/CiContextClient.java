@@ -319,8 +319,27 @@ final class CiContextClient implements CiContextProvider {
         return "unknown";
     }
 
+    // Public status never includes an owner session, transcript, screen or device context.
+    private void readCloudStatus(Callback callback) {
+        String id = "";
+        try {
+            JSONObject request = new JSONObject().put("intent", "status");
+            id = operationRegistry.begin("/ci/neuro", request);
+            JSONObject answer = CiContactPresentation.cloudStatus(postJson(BuildConfig.CI_STATUS_URL, request));
+            operationRegistry.finish(id, true, "cloudflare-workers", answer);
+            deliverSuccess(callback, new JSONObject().put("result", answer));
+        } catch (Exception unavailable) {
+            if (!id.isEmpty()) failNoLink(id);
+            deliverError(callback, "no_live_contact");
+        }
+    }
+
     void contact(String utterance, JSONObject state, Callback callback) {
         if (closed) return;
+        if (!BuildConfig.CI_STATUS_URL.isEmpty() && CiContactPresentation.asksForStatus(utterance)) {
+            cloudExecutor.execute(() -> readCloudStatus(callback));
+            return;
+        }
         executor.execute(() -> {
             String operationId = "";
             try {
@@ -664,7 +683,8 @@ final class CiContextClient implements CiContextProvider {
         connection.setRequestMethod("POST");
         connection.setConnectTimeout(3500);
         connection.setInstanceFollowRedirects(false);
-        connection.setReadTimeout(endpoint.equals(BuildConfig.CI_CLOUD_SIGNAL_URL) ? 8000 : 50000);
+        connection.setReadTimeout((endpoint.equals(BuildConfig.CI_CLOUD_SIGNAL_URL)
+                || endpoint.equals(BuildConfig.CI_STATUS_URL)) ? 8000 : 50000);
         connection.setDoOutput(true);
         connection.setRequestProperty(
                 "Content-Type",

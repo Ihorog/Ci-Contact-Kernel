@@ -40,6 +40,9 @@ public final class CiOverlayService extends Service {
 
     private static final String CHANNEL_ID = "ci_active_point";
     private static final int NOTIFICATION_ID = 7;
+    private static final String ACTION_CLOUD_STATUS = "ua.cimeika.cipoint.CLOUD_STATUS";
+    private boolean checkingCloud;
+    private boolean cloudStopped;
     private static final String PREFS = "ci_point";
     private static final String PREF_X = "x";
     private static final String PREF_Y = "y";
@@ -283,6 +286,29 @@ public final class CiOverlayService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (ACTION_CLOUD_STATUS.equals(action)) {
+            if (!BuildConfig.CI_SYNTHETIC_TEST && !checkingCloud && handler != null) {
+                checkingCloud = true;
+                updateCloudNotification("Перевіряю Ci Cloud…");
+                Handler main = handler;
+                new Thread(() -> {
+                    boolean ok;
+                    try {
+                        ok = CiCloudStatus.check();
+                    } catch (Exception unavailable) {
+                        ok = false;
+                    }
+                    String result = ok ? "Ci Cloud відповідає" : "Зв’язок із Ci Cloud не підтверджено";
+                    main.post(() -> {
+                        checkingCloud = false;
+                        if (!cloudStopped && !prefs.getBoolean(PREF_DISABLED, false)) {
+                            updateCloudNotification(result);
+                        }
+                    });
+                }, "CiCloudStatus").start();
+            }
+            return START_STICKY;
+        }
         if (ACTION_SHOW.equals(action) && prefs != null) {
             prefs.edit().putBoolean(PREF_DISABLED, false).apply();
         }
@@ -319,6 +345,7 @@ public final class CiOverlayService extends Service {
 
     @Override
     public void onDestroy() {
+        cloudStopped = true;
         if (inputDialog != null) inputDialog.dismiss();
         cancelLongPress();
         cancelPassiveBreath();
@@ -1933,10 +1960,24 @@ public final class CiOverlayService extends Service {
     }
 
     private Notification buildNotification() {
+        return buildNotification(BuildConfig.CI_SYNTHETIC_TEST
+                ? "Активна точка працює" : "Торкніться, щоб перевірити Ci Cloud");
+    }
+
+    private void updateCloudNotification(String text) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) manager.notify(NOTIFICATION_ID, buildNotification(text));
+    }
+
+    private Notification buildNotification(String text) {
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
         int flags = android.app.PendingIntent.FLAG_IMMUTABLE | android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+        if (!BuildConfig.CI_SYNTHETIC_TEST) {
+            builder.setContentIntent(android.app.PendingIntent.getService(this, 5,
+                    new Intent(this, CiOverlayService.class).setAction(ACTION_CLOUD_STATUS), flags));
+        }
         builder.addAction(new Notification.Action.Builder(null, "Зупинити", android.app.PendingIntent.getService(this, 4,
                 new Intent(this, CiOverlayService.class).setAction(ACTION_STOP), flags)).build());
         if (CiOwnerSession.enabled()) {
@@ -1947,7 +1988,9 @@ public final class CiOverlayService extends Service {
         }
         return builder
                 .setContentTitle("Сі")
-                .setContentText("Активна точка працює")
+                .setContentText(text)
+                .setShowWhen(true)
+                .setOnlyAlertOnce(true)
                 .setSmallIcon(R.drawable.ci_notification)
                 .setOngoing(true)
                 .build();

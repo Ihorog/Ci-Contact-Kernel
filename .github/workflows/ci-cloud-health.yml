@@ -55,7 +55,8 @@ jobs:
 
           endpoints = [
               ('CI.LINK', 'https://ci-link.vercel.app/ci', link),
-              ('Cloudflare queue', 'https://ciplus.cimeika.com.ua/ci/background/status', queue),
+              ('Cloudflare queue', 'https://ci-vercel-queue.iglu963.workers.dev/ci/background/status', queue),
+              ('Direct domain', 'https://ciplus.cimeika.com.ua/ci/background/status', queue),
               ('Vercel relay', 'https://ci-contact-kernel.vercel.app/ci/status', queue),
           ]
           failed = False
@@ -67,6 +68,12 @@ jobs:
                       error = check(url, validate)
                   except (ValueError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
                       error = type(exc).__name__
+                  # The application uses the Workers service binding. A runner can
+                  # be denied on the separate public domain even when both paths work.
+                  if name == 'Direct domain' and error == 'HTTP 403':
+                      print('::warning title=Direct domain::HTTP 403 from this runner')
+                      error = None
+                      break
                   if not error:
                       print(name + ' OK')
                       break

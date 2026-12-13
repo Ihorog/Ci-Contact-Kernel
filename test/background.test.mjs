@@ -1,3 +1,4 @@
+import relay from '../src/queueRelay.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -25,7 +26,15 @@ test('Vercel queue survives Worker restart and runs without polling or external 
     await mf.dispose();
     await rm(dir, { recursive: true, force: true });
   });
-  const app = server.createApp({ env: { VERCEL: '1' }, fetchImpl: (url, opts) => mf.dispatchFetch(url.href, opts) });
+  const app = server.createApp({ env: { VERCEL: '1' }, fetchImpl: (url, opts) => {
+    assert.equal(url.hostname, 'ci-vercel-queue.iglu963.workers.dev');
+    return relay.fetch(new Request(url, opts), {
+      KERNEL: { fetch: async req => mf.dispatchFetch(req.url, {
+        method: req.method, headers: Object.fromEntries(req.headers),
+        body: req.method === 'POST' ? await req.text() : undefined
+      }) }
+    });
+  } });
   const api = request(app);
   const auth = { Authorization: 'Bearer test-only' };
   const payload = { signalId: 'once', message: 'status', type: 'fact' };

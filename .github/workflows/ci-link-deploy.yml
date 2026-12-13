@@ -2,6 +2,11 @@ name: ci-link-deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Check the active production version without deploying
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -31,16 +36,21 @@ jobs:
       CI_MCP_TOKEN: ${{ secrets.CI_MCP_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+        if: ${{ !inputs.verify_only }}
 
       - uses: actions/setup-node@v7
+        if: ${{ !inputs.verify_only }}
         with:
           node-version: 22
           cache: npm
 
       - run: npm ci
+        if: ${{ !inputs.verify_only }}
       - run: npm test
+        if: ${{ !inputs.verify_only }}
 
       - name: Check deployment credentials
+        if: ${{ !inputs.verify_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -50,6 +60,7 @@ jobs:
           test -n "$LINK_TOKEN" || { echo 'CI_LINK_TOKEN or CI_MCP_TOKEN is not configured'; exit 2; }
 
       - name: Deploy Ci+ Worker
+        if: ${{ !inputs.verify_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -59,6 +70,7 @@ jobs:
           npx wrangler deploy --config wrangler.existing-routes.json
 
       - name: Configure Ci Link secret
+        if: ${{ !inputs.verify_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -70,12 +82,13 @@ jobs:
         run: |
           set -euo pipefail
           LINK_TOKEN="${CI_LINK_TOKEN:-${CI_MCP_TOKEN:-}}"
+          test -n "$LINK_TOKEN"
           BASE='https://ciplus.cimeika.com.ua'
 
-          curl --fail --silent --show-error --retry 5 --retry-delay 2 \
+          curl --max-time 10 --fail --silent --show-error --retry 5 --retry-delay 2 \
             "$BASE/ci/status" > /tmp/ci-status.json
 
-          curl --fail --silent --show-error --retry 5 --retry-delay 2 \
+          curl --max-time 10 --fail --silent --show-error --retry 5 --retry-delay 2 \
             -X POST "$BASE/ci" \
             -H "Authorization: Bearer $LINK_TOKEN" \
             -H 'Content-Type: application/json' \
@@ -89,7 +102,7 @@ jobs:
       - name: Verify Ci Point action route
         if: always()
         run: |
-          curl --fail --silent --show-error --retry 3 -D /tmp/action-headers https://cimeika.com.ua/ci-point/action/ -o /dev/null || {
+          curl --max-time 10 --fail --silent --show-error --retry 3 -D /tmp/action-headers https://cimeika.com.ua/ci-point/action/ -o /dev/null || {
             grep -Ei '^(HTTP/|cf-mitigated:|cf-ray:|content-type:|server:)' /tmp/action-headers
             exit 1
           }

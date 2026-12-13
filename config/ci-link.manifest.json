@@ -1,0 +1,27 @@
+{
+  "coordinate": "CI.LINK",
+  "contract": "ci-link/v1",
+  "mixer": "CI-MIXER-001",
+  "declaration": {
+    "operatorId": "chatgpt-ci",
+    "contactId": "chatgpt-ci.link",
+    "manifestVersion": "1",
+    "ports": [{ "id": "CI.LINK", "contractVersion": "1" }],
+    "transportRef": "ci.link.https",
+    "returnRef": "ci.link.result",
+    "resourceRef": "ci.link.snapshot"
+  },
+  "transports": {
+    "ci.link.https": {
+      "url": "https://ciplus.cimeika.com.ua/ci",
+      "auth": "bearer",
+      "modes": ["status", "sync", "contact"]
+    }
+  },
+  "resources": {
+    "ci.link.snapshot": { "binding": "CI_LINK_KV", "ttlSeconds": 2592000 }
+  },
+  "returns": {
+    "ci.link.result": ["link.state", "evidence.taskId", "evidence.verification"]
+  }
+}

@@ -2,9 +2,16 @@ name: ci-link-deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Check the active production version without deploying
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
+      - 'config/ci-link*.json'
+      - 'scripts/verify-ci-link.mjs'
       - 'src/ciLink.mjs'
       - 'src/workerWithCiMcp.mjs'
       - 'src/worker.mjs'
@@ -39,8 +46,10 @@ jobs:
 
       - run: npm ci
       - run: npm test
+        if: ${{ !inputs.verify_only }}
 
       - name: Check deployment credentials
+        if: ${{ !inputs.verify_only }}
         shell: bash
         run: |
           set -euo pipefail
@@ -50,32 +59,35 @@ jobs:
           test -n "$LINK_TOKEN" || { echo 'CI_LINK_TOKEN or CI_MCP_TOKEN is not configured'; exit 2; }
 
       - name: Deploy Ci+ Worker
-        run: npx wrangler deploy
+        if: ${{ !inputs.verify_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The production routes are managed separately via the zone API.
+          # Do not replace account-wide routes with a zone-scoped token.
+          jq 'del(.routes)' wrangler.jsonc > wrangler.existing-routes.json
+          npx wrangler deploy --config wrangler.existing-routes.json
 
       - name: Configure Ci Link secret
+        if: ${{ !inputs.verify_only }}
         shell: bash
         run: |
           set -euo pipefail
           LINK_TOKEN="${CI_LINK_TOKEN:-${CI_MCP_TOKEN:-}}"
           printf '%s' "$LINK_TOKEN" | npx wrangler secret put CI_LINK_TOKEN
 
-      - name: Verify live Ci Link
-        shell: bash
+      - name: Verify deployed Worker through its private service binding
+        timeout-minutes: 4
+        run: node scripts/verify-ci-link.mjs
+
+      - name: Check public browser routes separately
         run: |
-          set -euo pipefail
-          LINK_TOKEN="${CI_LINK_TOKEN:-${CI_MCP_TOKEN:-}}"
-          BASE='https://ciplus.cimeika.com.ua'
-
-          curl --fail --silent --show-error --retry 5 --retry-delay 2 \
-            "$BASE/ci/status" > /tmp/ci-status.json
-
-          curl --fail --silent --show-error --retry 5 --retry-delay 2 \
-            -X POST "$BASE/ci" \
-            -H "Authorization: Bearer $LINK_TOKEN" \
-            -H 'Content-Type: application/json' \
-            --data '{"mode":"sync","principal":"chatgpt-ci","source":"github.actions.deploy","surface":{"contract":"ci-link/v1","classes":["remote-ci-contact"],"evidence":"github-actions-production-smoke"}}' \
-            > /tmp/ci-link.json
-
-          jq -e '.status == "ok" and .workerActive == true' /tmp/ci-status.json >/dev/null
-          jq -e '.ok == true and .link.state == "VERIFIED_CONTACT" and .link.durableSnapshot == true and .evidence.requestAccepted == true' /tmp/ci-link.json >/dev/null
-          echo 'Ci Link production verification passed.'
+          for url in https://ciplus.cimeika.com.ua/ci/status https://cimeika.com.ua/ci-point/action/; do
+            code=$(curl --max-time 15 --silent --show-error -D /tmp/headers -o /dev/null -w '%{http_code}' "$url")
+            if [[ $code == 403 ]] && grep -qi '^cf-mitigated: challenge' /tmp/headers; then
+              echo "::warning::Browser challenge at $url. Public automated access unverified."
+            elif [[ $code != 200 ]]; then
+              echo "::error::$url returned $code"
+              exit 1
+            fi
+          done

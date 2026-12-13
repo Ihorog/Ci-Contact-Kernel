@@ -840,6 +840,7 @@ public final class CiOverlayService extends Service {
         repositionProjection(x, y);
         repositionContextHalo(x, y);
         repositionWatchHalo(x, y);
+        if (!folded) placeHoneycomb();
     }
 
     private int clampX(int value, int width) {
@@ -952,6 +953,7 @@ public final class CiOverlayService extends Service {
                 repositionProjection(x, y);
                 repositionContextHalo(x, y);
                 repositionWatchHalo(x, y);
+                if (!folded) placeHoneycomb();
             } catch (Exception ignored) { }
         });
         if (endAction != null) animator.addListener(new android.animation.AnimatorListenerAdapter() {

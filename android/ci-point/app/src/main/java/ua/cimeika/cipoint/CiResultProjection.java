@@ -23,7 +23,6 @@ final class CiResultProjection {
     private final List<WindowManager.LayoutParams> params = new ArrayList<>();
     private final List<String> values = new ArrayList<>();
     private static final int CARD_WIDTH_DP = 220;
-    private static final int CARD_GAP_DP = 18;
     private static final int CARD_STACK_TOP_DP = 72;
     private static final int CARD_STACK_STEP_DP = 68;
     private static final int CARD_EDGE_DP = 12;
@@ -153,9 +152,8 @@ final class CiResultProjection {
 
     private void place(WindowManager.LayoutParams p, int index, int totalCount, int screenWidth, int screenHeight) {
         int cardWidth = dp(CARD_WIDTH_DP);
-        int gap = dp(CARD_GAP_DP);
         boolean placeLeft = anchorX + pointSize / 2 > screenWidth / 2;
-        int x = placeLeft ? anchorX - cardWidth - gap : anchorX + pointSize + gap;
+        int x = placeLeft ? dp(CARD_EDGE_DP) : screenWidth - cardWidth - dp(CARD_EDGE_DP);
         x = Math.max(dp(CARD_EDGE_DP), Math.min(x, screenWidth - cardWidth - dp(CARD_EDGE_DP)));
         int step = dp(CARD_STACK_STEP_DP);
         int baseY = anchorY - dp(CARD_STACK_TOP_DP);

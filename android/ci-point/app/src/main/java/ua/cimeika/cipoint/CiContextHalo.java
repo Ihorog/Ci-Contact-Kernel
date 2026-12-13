@@ -26,8 +26,7 @@ final class CiContextHalo {
     private static final int CARD_HEIGHT_DP = 78;
     private static final int GAP_DP = 10;
     private static final int EDGE_DP = 12;
-    private static final int HONEY_X_DP = 72;
-    private static final int HONEY_Y_DP = 68;
+
 
     private final Context context;
     private final WindowManager windowManager;
@@ -138,19 +137,11 @@ final class CiContextHalo {
     }
 
     private Drawable backgroundFor(CiContextCard card) {
-        int alpha = "predicted".equals(card.state) ? 188 : 174;
-        if ("past".equals(card.state)) alpha = 142;
-        int stroke = "predicted".equals(card.state)
-                ? Color.rgb(177, 255, 96)
-                : Color.rgb(54, 226, 207);
-        int fill = "past".equals(card.state)
-                ? Color.argb(alpha, 12, 24, 28)
-                : Color.argb(alpha, 10, 30, 31);
-        return new CiHexagonDrawable(
-                fill,
-                Color.argb(190, Color.red(stroke), Color.green(stroke), Color.blue(stroke)),
-                dp(1)
-        );
+        android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+        pill.setCornerRadius(dp(39));
+        pill.setColor(0xf0091c30);
+        pill.setStroke(dp(1), "predicted".equals(card.state) ? 0xffffca70 : 0xff87ceff);
+        return pill;
     }
 
     private void attachTouch(TextView view, CiContextCard model) {
@@ -193,21 +184,11 @@ final class CiContextHalo {
         int cardWidth = dp(CARD_WIDTH_DP);
         int cardHeight = dp(CARD_HEIGHT_DP);
         int gap = dp(GAP_DP);
-        int centerY = anchorY + pointSize / 2 - cardHeight / 2;
-        int x = anchorX - cardWidth - gap;
-        int y = centerY;
-
-        if (index == 0) {
-            y -= dp(HONEY_Y_DP);
-        } else if (index == 1) {
-            x -= dp(HONEY_X_DP);
-        } else if (index == 2) {
-            y += dp(HONEY_Y_DP);
-        }
-
         int edge = dp(EDGE_DP);
-        p.x = Math.max(edge, Math.min(x, screenWidth - cardWidth - edge));
-        p.y = Math.max(edge, Math.min(y, screenHeight - cardHeight - edge));
+        int step = cardHeight + gap;
+        int top = Math.max(edge, (screenHeight - 3 * step + gap) / 2);
+        p.x = anchorX + pointSize / 2 > screenWidth / 2 ? edge : screenWidth - edge - cardWidth;
+        p.y = top + index * step;
     }
 
     private int dp(int value) {

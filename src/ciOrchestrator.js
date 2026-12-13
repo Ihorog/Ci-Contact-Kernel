@@ -1,10 +1,9 @@
 const crypto = require('crypto');
-const path = require('path');
 const ciHub = require('./ciHub');
 const { classifySignal } = require('./classifier');
 const { routeTask } = require('./router');
 const { evaluatePermission } = require('./permissionGate');
-const { MemoryStore } = require('./memoryStore');
+const { MemoryStore, defaultMemoryPath } = require('./memoryStore');
 const { CheckpointStore } = require('./checkpointStore');
 const { buildDefaultContract, runVerification } = require('./completionContract');
 const { aggregate } = require('./resultAggregator');
@@ -51,10 +50,7 @@ class CiOrchestrator {
     // Keep operation identities until a durable eviction/index policy exists.
     this.queue = [];
     this.activeTaskId = null;
-    const runtimeMemoryPath = process.env.VERCEL
-      ? path.resolve('/tmp/ci-contact-kernel/ci-memory.jsonl')
-      : path.resolve(process.cwd(), 'data/ci-memory.jsonl');
-    this.memoryStore = new MemoryStore(options.memoryFilePath || runtimeMemoryPath);
+    this.memoryStore = new MemoryStore(options.memoryFilePath || defaultMemoryPath());
     this.checkpointStore = new CheckpointStore();
     this.idempotency = new Map();
     this.permissions = {

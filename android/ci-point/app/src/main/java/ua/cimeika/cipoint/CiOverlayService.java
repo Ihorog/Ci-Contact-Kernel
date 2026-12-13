@@ -72,7 +72,6 @@ public final class CiOverlayService extends Service {
     private CiContextHalo contextHalo;
     private CiWatchHalo watchHalo;
     private CiGestureRouter gestureRouter;
-    private CiSwipeVisualLayer swipeVisuals;
     private CiExternalAssistantAdapter externalAssistant;
     private CiUpdateManager updateManager;
     private org.json.JSONObject pendingUpdate;
@@ -137,6 +136,10 @@ public final class CiOverlayService extends Service {
             });
             return;
         }
+        if (hasFloatingContent()) {
+            dismissContextHalo("logo");
+            return;
+        }
         if (folded) unfold();
         else fold("logo");
     }
@@ -177,7 +180,6 @@ public final class CiOverlayService extends Service {
         }
         clickMessage("Немає актуальної дії");
     }
-    private long interactionGeneration;
     private long runtimePresentationGeneration;
 
     private enum OverlayState { PASSIVE, CONTEXT, MOVE, DOCKED, PULSE, HIDDEN }
@@ -224,7 +226,6 @@ public final class CiOverlayService extends Service {
         contextProvider = new CiContextClient(this);
         webRegistry = new CiOperationRegistry(this);
         gestureRouter = new CiGestureRouter();
-        swipeVisuals = new CiSwipeVisualLayer(this, windowManager);
         externalAssistant = new ChatGptAndroidAdapter(this);
         updateManager = new CiUpdateManager(this, new CiUpdateManager.Callback() {
             @Override public void onUpdateReady(org.json.JSONObject update) {
@@ -346,6 +347,7 @@ public final class CiOverlayService extends Service {
     @Override
     public void onDestroy() {
         cloudStopped = true;
+        cancelFoldIdle();
         if (inputDialog != null) inputDialog.dismiss();
         cancelLongPress();
         cancelPassiveBreath();
@@ -357,8 +359,6 @@ public final class CiOverlayService extends Service {
         if (contextProvider != null) contextProvider.close();
         contextProvider = null;
         gestureRouter = null;
-        if (swipeVisuals != null) swipeVisuals.clear();
-        swipeVisuals = null;
         externalAssistant = null;
         if (updateManager != null) updateManager.close();
         updateManager = null;
@@ -437,12 +437,10 @@ public final class CiOverlayService extends Service {
     private boolean onPointTouch(View view, MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                interactionGeneration++;
                 if (inputDialog != null && inputDialog.isShowing()) inputDialog.dismiss();
                 if (pendingTapCommit != null) handler.removeCallbacks(pendingTapCommit);
                 approvalAtDown = visibleApproval() ? confirmOperationId : "";
                 updateAtDown = pendingUpdate;
-                if (swipeVisuals != null) swipeVisuals.clear();
                 downRawX = event.getRawX();
                 downRawY = event.getRawY();
                 downTime = System.currentTimeMillis();
@@ -573,6 +571,10 @@ public final class CiOverlayService extends Service {
     }
 
     private void beginLiveContact(String utterance) {
+        beginLiveContact(utterance, false);
+    }
+
+    private void beginLiveContact(String utterance, boolean spoken) {
         confirmOperationId = "";
         ciPhase = CiPhase.CONTEXT;
         if (!(contextProvider instanceof CiContextClient)) {
@@ -586,20 +588,34 @@ public final class CiOverlayService extends Service {
             @Override public void onSuccess(org.json.JSONObject payload) {
                 if (generation != runtimePresentationGeneration) return;
                 org.json.JSONObject result = payload == null ? null : payload.optJSONObject("result");
-                if (result == null || !isDisplayableResult(result)) { showNoLink(); return; }
+                if (result == null || !isDisplayableResult(result)) {
+                    showNoLink();
+                    if (spoken) voiceController.sayStatus("Не вдалося отримати відповідь.");
+                    return;
+                }
                 showResultProjection(payload.optBoolean("offline") ? labelOfflineResult(result, false) : result);
-                if (!payload.optBoolean("offline")) voiceController.speakVerified(result);
+                if (!payload.optBoolean("offline") && CiContactPresentation.speakableAnswer(result)) {
+                    voiceController.speakVerified(result);
+                } else if (spoken) {
+                    voiceController.sayStatus("Відповідь на екрані. Підтвердження немає.");
+                }
             }
 
             @Override public void onError(String error) {
                 if (generation != runtimePresentationGeneration) return;
-                if ("no_live_contact".equals(error)) showNoLink();
+                if ("no_live_contact".equals(error) || spoken) {
+                    showNoLink();
+                    if (spoken) voiceController.sayStatus("Немає зв’язку із сервісом голосових відповідей.");
+                }
                 else handleVoiceError(error);
             }
 
             @Override public void onRuntimeState(org.json.JSONObject binding) {
                 if (generation != runtimePresentationGeneration) return;
                 handleRuntimeBinding(binding);
+                if (spoken && visibleApproval()) voiceController.sayStatus("Перегляньте дію на екрані.");
+                if (spoken && !binding.optBoolean("verified") && ciPhase == CiPhase.CONTEXT
+                        && hasFloatingContent()) voiceController.sayStatus("Дію не підтверджено.");
                 if (binding.optBoolean("verified") && ciPhase == CiPhase.RESULT
                         && lastDisplayableResult != null && binding.optString("local_operation_id")
                         .equals(lastDisplayableResult.optString("local_operation_id"))) {
@@ -636,7 +652,21 @@ public final class CiOverlayService extends Service {
         handler.postDelayed(pendingTapCommit, TAP_COMMIT_MS);
     }
 
+    private boolean hasFloatingContent() {
+        return (contextHalo != null && contextHalo.isVisible())
+                || (resultProjection != null && resultProjection.isVisible());
+    }
+
+    private void closePanels(String reason) {
+        fold(reason);
+        dismissContextHalo(reason);
+    }
+
     private void commitTaps(int count) {
+        if (count >= 2) {
+            stopVoiceContact();
+            closePanels("multi_tap");
+        }
         if (count >= 3) {
             openCimeika();
             return;
@@ -682,12 +712,14 @@ public final class CiOverlayService extends Service {
     }
 
     private void startConversation() {
-        fold("conversation");
+        closePanels("conversation");
         android.util.Log.i("CiPointGesture", "hold conversation");
         cancelPendingTapActivation();
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                || !SpeechRecognizer.isRecognitionAvailable(this)
-                || voiceController == null) {
+        boolean micAllowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        if (!micAllowed || !SpeechRecognizer.isRecognitionAvailable(this) || voiceController == null) {
+            android.widget.Toast.makeText(this, micAllowed ? "Розпізнавання мовлення недоступне"
+                    : "Дозвольте доступ до мікрофона в налаштуваннях Сі Cloud",
+                    android.widget.Toast.LENGTH_LONG).show();
             showTypedContact();
             return;
         }
@@ -991,9 +1023,9 @@ public final class CiOverlayService extends Service {
     }
 
     private void animateSwipe(float dx, float dy, long duration) {
-        final long gestureGeneration = interactionGeneration;
         String direction = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "down" : "up");
         cancelPendingTapActivation();
+        if (hasFloatingContent()) dismissContextHalo(direction);
         if (overlayState == OverlayState.HIDDEN) {
             boolean inward = ("left".equals(dockSide) && "right".equals(direction))
                     || ("right".equals(dockSide) && "left".equals(direction));
@@ -1022,26 +1054,6 @@ public final class CiOverlayService extends Service {
         OverlayState returnState = stableStateFromPrefs();
         setState(OverlayState.PULSE);
         animateSwipeLogo(direction, returnState);
-
-        if (command == CiGestureRouter.Command.RESERVED || CiGestureRouter.swipeAuthorizes(command)) return;
-        stopVoiceContact();
-        String gesture = CiGestureRouter.contextGesture(command);
-        DisplayMetrics metrics = new DisplayMetrics();
-        windowManager.getDefaultDisplay().getRealMetrics(metrics);
-        if (swipeVisuals != null && pointParams != null) {
-            swipeVisuals.showContext(
-                    pointParams.x, pointParams.y, pointSize,
-                    metrics.widthPixels, metrics.heightPixels,
-                    () -> {
-                        if (gestureGeneration == interactionGeneration
-                                && overlayState != OverlayState.HIDDEN) {
-                            requestContext(gesture, direction);
-                        }
-                    }
-            );
-        } else {
-            requestContext(gesture, direction);
-        }
     }
 
     private void animateSwipeLogo(String direction, OverlayState returnState) {
@@ -1107,7 +1119,7 @@ public final class CiOverlayService extends Service {
                         .rotation(0f).scaleX(1f).scaleY(1f).alpha(0.96f).translationZ(dp(8))
                         .setDuration(280).withEndAction(() -> setState(stableStateFromPrefs())).start()).start();
         emitSemanticGesture(semantic, clockwise ? "clockwise" : "counterclockwise");
-        requestContext(semantic, clockwise ? "clockwise" : "counterclockwise");
+        if (!folded) rotateHoneycomb(clockwise ? "right" : "left", semantic);
     }
 
     private void animateSemanticNudge(String direction, String semantic) {
@@ -1297,12 +1309,14 @@ public final class CiOverlayService extends Service {
             }
             if (actualCount != 1) clickTarget = null;
         }
+        fold("cards");
+        clearResultProjection();
         contextHalo.show(payload, pointParams.x, pointParams.y, pointSize, metrics.widthPixels, metrics.heightPixels);
         if (BuildConfig.CI_SYNTHETIC_TEST && contextHalo.isVisible()
                 && clickTarget != null && "synthetic-mp3-metadata".equals(clickTarget.id)) {
             android.util.Log.i("CiPointSynthetic", "prepared");
         }
-        if (contextHalo.isVisible()) setState(OverlayState.CONTEXT);
+        if (contextHalo.isVisible()) floatingContentShown();
         else setState(stableStateFromPrefs());
     }
 
@@ -1361,15 +1375,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void handleContextCardSwipe(CiContextCard card, String direction) {
-        CiGestureRouter.Command command = gestureRouter != null
-                ? gestureRouter.routeCardSwipe(direction)
-                : CiGestureRouter.Command.RESERVED;
-        if (command == CiGestureRouter.Command.RESERVED || CiGestureRouter.swipeAuthorizes(command)) return;
-        org.json.JSONObject state = currentContextState();
-        try {
-            if (card != null) state.put("parent_card", card.toJson());
-        } catch (Exception ignored) { }
-        requestContext(CiGestureRouter.contextGesture(command), direction, state);
+        if (contextHalo != null && contextHalo.isVisible()) dismissContextHalo(direction);
     }
 
     private void openWeb(String id) {
@@ -1403,6 +1409,7 @@ public final class CiOverlayService extends Service {
             if (payload.optBoolean("fallback") || payload.optBoolean("offline")) {
                 ciPhase = CiPhase.CONTEXT;
                 showResultProjection(labelOfflineResult(result, false));
+                if (resultProjection.isVisible()) return;
                 org.json.JSONArray followUp = payload.optJSONArray("next_cards");
                 if (followUp != null && followUp.length() > 0) {
                     try { showContextHalo(new org.json.JSONObject().put("cards", followUp).put("fallback", true)); }
@@ -1431,7 +1438,7 @@ public final class CiOverlayService extends Service {
                 // Selecting a context never grants permission to launch an executor.
             }
         }
-        if (generation != contextGeneration) return;
+        if (generation != contextGeneration || resultProjection.isVisible()) return;
         org.json.JSONArray next = payload.optJSONArray("next_cards");
         if (next != null && next.length() > 0) {
             org.json.JSONObject halo = new org.json.JSONObject();
@@ -1566,7 +1573,20 @@ public final class CiOverlayService extends Service {
         runtimePresentationGeneration++;
     }
 
+    private void floatingContentShown() {
+        setState(OverlayState.CONTEXT);
+        if (watchHalo != null) watchHalo.setClockVisible(false);
+        cancelFoldIdle();
+        foldIdle = () -> {
+            if (hasFloatingContent() && !visibleApproval()) dismissContextHalo("idle");
+        };
+        handler.postDelayed(foldIdle, FOLD_IDLE_MS);
+    }
+
     private void dismissContextHalo(String direction) {
+        cancelFoldIdle();
+        if (voiceController != null && !"idle".equals(direction)) voiceController.silence();
+        if (watchHalo != null) watchHalo.setClockVisible(clockVisible);
         invalidateContextRequests();
         clearContextHalo();
         clearResultProjection();
@@ -1590,7 +1610,6 @@ public final class CiOverlayService extends Service {
 
     private void resetToZeroState() {
         stopVoiceContact();
-        if (swipeVisuals != null) swipeVisuals.clear();
         invalidateContextRequests();
         clearContextHalo();
         clearResultProjection();
@@ -1656,7 +1675,13 @@ public final class CiOverlayService extends Service {
         event.putExtra("text", text);
         event.setPackage(getPackageName());
         sendBroadcast(event);
-        beginLiveContact(text);
+        String local = CiContactPresentation.localReply(text, java.time.LocalDateTime.now());
+        if (local != null) {
+            clickMessage(local);
+            voiceController.sayStatus(local);
+            return;
+        }
+        beginLiveContact(text, true);
     }
 
     private void handleVoiceResult(org.json.JSONObject result) {
@@ -1758,8 +1783,10 @@ public final class CiOverlayService extends Service {
         if (resultProjection == null || pointParams == null || result == null) return;
         DisplayMetrics metrics = new DisplayMetrics();
         windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        fold("result");
+        clearContextHalo();
         resultProjection.show(result, pointParams.x, pointParams.y, pointSize, metrics.widthPixels, metrics.heightPixels);
-        if (resultProjection.isVisible()) setState(OverlayState.CONTEXT);
+        if (resultProjection.isVisible()) floatingContentShown();
     }
 
     private boolean isDisplayableResult(org.json.JSONObject result) {
@@ -1812,6 +1839,21 @@ public final class CiOverlayService extends Service {
     }
 
     private void handleVoiceError(String error) {
+        if (cloudStopped) return;
+        if (error != null && error.startsWith("tts_")) {
+            android.widget.Toast.makeText(this, "Перевірте український голос у налаштуваннях синтезу мовлення Android",
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if ("microphone_permission_required".equals(error)) {
+            clickMessage("Дозвольте доступ до мікрофона в налаштуваннях Сі Cloud.");
+        }
+        if (error != null && error.startsWith("speech_")) {
+            String hint = "speech_no_input".equals(error) ? "Не розчула. Затисніть точку й повторіть."
+                    : "Перевірте розпізнавання мовлення та доступ до мікрофона.";
+            clickMessage(hint);
+            if (voiceController != null) voiceController.sayStatus(hint);
+        }
         if (watchHalo != null && watchHalo.isVisible()) {
             watchHalo.setVoiceState(CiWatchHalo.STATE_ERROR);
         }
@@ -1854,7 +1896,6 @@ public final class CiOverlayService extends Service {
     private void hideCi() {
         fold("hide");
         if (pointParams == null || ciLogo == null) return;
-        if (swipeVisuals != null) swipeVisuals.clear();
         stopVoiceContact();
         invalidateContextRequests();
         clearContextHalo();
@@ -1997,6 +2038,8 @@ public final class CiOverlayService extends Service {
     }
 
     private void unfold() {
+        invalidateContextRequests();
+        if (watchHalo != null) watchHalo.setClockVisible(false);
         folded = false;
         android.util.Log.i("CiPointGesture", "tap unfold");
         android.util.Log.i("CiPointFold", "unfolded");
@@ -2009,6 +2052,7 @@ public final class CiOverlayService extends Service {
 
     private void fold(String reason) {
         boolean wasOpen = !folded;
+        if (wasOpen && watchHalo != null) watchHalo.setClockVisible(clockVisible);
         folded = true;
         cancelFoldIdle();
         if (honeycombView != null) honeycombView.setVisibility(View.GONE);
@@ -2078,14 +2122,13 @@ public final class CiOverlayService extends Service {
     }
 
     private void rotateHoneycomb(String direction, String semantic) {
+        if (folded || honeycombView == null) return;
         honeycombRotation = CiHoneycomb.rotate(honeycombRotation, direction);
         String facet = CiLocalContextEngine.facet(semantic);
         android.util.Log.i("CiPointGesture", "rotate " + direction + " " + facet);
-        if (!folded && honeycombView != null) {
-            honeycombBoard = currentBoard(-1, false);
-            placeHoneycomb();
-            scheduleFoldIdle();
-        }
+        honeycombBoard = currentBoard(-1, false);
+        placeHoneycomb();
+        scheduleFoldIdle();
     }
 
     private void scheduleFoldIdle() {

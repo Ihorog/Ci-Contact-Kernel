@@ -116,7 +116,7 @@ final class CiHoneycombView extends View {
             drawCell(canvas, i);
             canvas.restore();
         }
-        drawAsk(canvas);
+        drawClose(canvas);
     }
 
     private void drawOrbit(Canvas canvas) {
@@ -150,13 +150,16 @@ final class CiHoneycombView extends View {
         float pad = dp(16);
         panel.set(pad, pad + dp(20), getWidth() - pad, pad + dp(196));
         float askTop = getHeight() - dp(76);
-        float safeTop = panel.bottom + dp(16);
+        boolean wide = getWidth() > getHeight() && getWidth() >= dp(640);
+        if (wide) panel.right = Math.max(dp(332), getWidth() * 0.43f);
+        float left = wide ? panel.right + pad : pad;
+        float safeTop = wide ? panel.top : panel.bottom + dp(16);
         float safeBottom = Math.max(safeTop + dp(120), askTop - dp(12));
-        float span = Math.min(getWidth() - dp(32), safeBottom - safeTop);
+        float span = Math.min(getWidth() - left - pad, safeBottom - safeTop);
         float radius = span * 0.33f;
         float rx = radius * 0.46f;
         float ry = rx;
-        float cx = getWidth() / 2f;
+        float cx = (left + getWidth() - pad) / 2f;
         float cy = (safeTop + safeBottom) / 2f;
         for (int i = 0; i < cells.length; i++) {
             double angle = Math.toRadians(-90 + i * 60);
@@ -242,13 +245,13 @@ final class CiHoneycombView extends View {
         drawWrapped(canvas, board.ring[index].label, cx, cy, rect.width() * 0.72f);
     }
 
-    private void drawAsk(Canvas canvas) {
+    private void drawClose(Canvas canvas) {
         RectF ask = new RectF(dp(16), getHeight() - dp(64), getWidth() - dp(16), getHeight() - dp(20));
         round(canvas, ask, 0xF214161C, CiHoneycomb.SKY, dp(1));
         text.setColor(CiHoneycomb.INK);
         text.setTextSize(dp(14));
         text.setTextAlign(Paint.Align.LEFT);
-        canvas.drawText("Спитай що завгодно", ask.left + dp(16), ask.centerY() + dp(5), text);
+        canvas.drawText("Згорнути  ×", ask.left + dp(16), ask.centerY() + dp(5), text);
     }
 
     private void round(Canvas canvas, RectF rect, int fillColor, int strokeColor, float width) {
@@ -318,6 +321,12 @@ final class CiHoneycombView extends View {
                 downSpan[0] = 0;
                 listener.onFold("pinch");
             }
+            return true;
+        }
+        if (tap && action == MotionEvent.ACTION_UP && downY >= getHeight() - dp(64)
+                && event.getY() >= getHeight() - dp(64)) {
+            tap = false;
+            if (listener != null) listener.onFold("close");
             return true;
         }
         if (tap && action == MotionEvent.ACTION_UP && event.getPointerCount() == 1) {

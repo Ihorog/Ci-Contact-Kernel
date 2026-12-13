@@ -22,7 +22,9 @@ def ciReleaseStoreFile = envOrProperty('CI_ANDROID_KEYSTORE_FILE')
 def ciReleaseStorePassword = envOrProperty('CI_ANDROID_STORE_PASSWORD')
 def ciReleaseKeyAlias = envOrProperty('CI_ANDROID_KEY_ALIAS')
 def ciReleaseKeyPassword = envOrProperty('CI_ANDROID_KEY_PASSWORD')
-def ciStableSigningReady = [
+// Preserve the separate package and debug signature of the tablet candidate.
+def ciStandalone = project.findProperty('CI_STANDALONE') == 'true'
+def ciStableSigningReady = !ciStandalone && [
         ciReleaseStoreFile,
         ciReleaseStorePassword,
         ciReleaseKeyAlias,
@@ -39,13 +41,14 @@ android {
 
     defaultConfig {
         // CI candidates use ephemeral signing keys and must not replace installed data.
-        applicationId ciStableSigningReady ? 'ua.cimeika.ci' : 'ua.cimeika.ci.click17'
-        manifestPlaceholders = [ciAppLabel: ciStableSigningReady ? 'Сі' : 'Сі Клік']
+        applicationId ciStandalone ? 'ua.cimeika.ci.cloud.c1a130f' :
+                (ciStableSigningReady ? 'ua.cimeika.ci' : 'ua.cimeika.ci.click17')
+        manifestPlaceholders = [ciAppLabel: ciStandalone ? 'Сі Cloud' : (ciStableSigningReady ? 'Сі' : 'Сі Клік')]
         minSdk 26
         targetSdk 33
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 19
-        versionName '0.9.0'
+        versionCode ciStandalone ? 21 : 19
+        versionName ciStandalone ? '0.9.2' : '0.9.0'
 
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',
                 quoteBuildConfig(ciOperatorBaseUrl)

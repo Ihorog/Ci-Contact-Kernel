@@ -8,6 +8,7 @@ import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
 
 import java.util.ArrayList;
 
@@ -28,6 +29,7 @@ final class CiVoiceController {
     private boolean listening;
     private volatile boolean conversationActive;
     private boolean preferOfflineActive;
+    private int busyRetries;
     private boolean closed;
     private int listenRequestId;
     private Runnable pendingRetry;
@@ -56,6 +58,8 @@ final class CiVoiceController {
 
     private void startConversation() {
         if (closed) return;
+        silence();
+        busyRetries = 0;
         conversationActive = true;
         startListening(true);
     }
@@ -82,7 +86,6 @@ final class CiVoiceController {
             callback.onError("speech_recognizer_unavailable");
             return;
         }
-        ensureRecognizer();
 
         Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         intent.putExtra(
@@ -94,6 +97,7 @@ final class CiVoiceController {
         intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline);
         intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
         try {
+            ensureRecognizer();
             recognizer.startListening(intent);
         } catch (SecurityException exc) {
             stopConversation();
@@ -137,7 +141,7 @@ final class CiVoiceController {
                     return;
                 }
 
-                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && busyRetries++ < 2) {
                     scheduleRetry(false, 220L);
                     return;
                 }
@@ -183,6 +187,7 @@ final class CiVoiceController {
         if (listening == next) return;
         listening = next;
         callback.onListeningChanged(next);
+        if (!next) speakPending();
     }
 
     private void scheduleRetry(boolean preferOffline, long delayMs) {
@@ -202,27 +207,69 @@ final class CiVoiceController {
         pendingRetry = null;
     }
 
-    private android.speech.tts.TextToSpeech speaker;
+    private TextToSpeech speaker;
     private boolean speakerReady;
     private String pendingSpeech;
+    private int speechId;
 
     void speakVerified(org.json.JSONObject result) {
-        if (closed || !CiContactPresentation.speakableAnswer(result)) return;
-        pendingSpeech = result.optString("answer").trim();
-        if (pendingSpeech.isEmpty()) return;
-        if (speaker == null) {
-            speaker = new android.speech.tts.TextToSpeech(context, status -> mainHandler.post(() -> {
-                if (closed || status != android.speech.tts.TextToSpeech.SUCCESS) return;
-                speakerReady = speaker.setLanguage(java.util.Locale.forLanguageTag("uk-UA")) >= 0;
+        sayStatus(CiContactPresentation.verifiedSpeech(result));
+    }
+
+    void silence() {
+        pendingSpeech = null;
+        speechId++;
+        if (speakerReady) speaker.stop();
+    }
+
+    void sayStatus(String message) {
+        if (closed || message.isEmpty()) return;
+        pendingSpeech = message;
+        if (speaker != null) {
+            speakPending();
+            return;
+        }
+        try {
+            speaker = new TextToSpeech(context, status -> mainHandler.post(() -> {
+                if (closed) return;
+                if (status != TextToSpeech.SUCCESS || speaker == null
+                        || speaker.setLanguage(java.util.Locale.forLanguageTag("uk-UA")) < 0) {
+                    speechFailed();
+                    return;
+                }
+                speaker.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    @Override public void onStart(String id) { }
+                    @Override public void onDone(String id) { }
+                    @Override public void onError(String id) {
+                        mainHandler.post(() -> {
+                            if (!closed && ("ci-" + speechId).equals(id)) speechFailed();
+                        });
+                    }
+                });
+                speakerReady = true;
                 speakPending();
             }));
-        } else speakPending();
+        } catch (RuntimeException unavailable) {
+            speechFailed();
+        }
+    }
+
+    private void speechFailed() {
+        silence();
+        speakerReady = false;
+        if (speaker != null) speaker.shutdown();
+        speaker = null;
+        callback.onError("tts_unavailable");
     }
 
     private void speakPending() {
-        if (speakerReady && !listening && pendingSpeech != null)
-            speaker.speak(pendingSpeech, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "ci-result");
+        if (closed || !speakerReady || listening || pendingSpeech == null) return;
+        String message = pendingSpeech;
         pendingSpeech = null;
+        int limit = TextToSpeech.getMaxSpeechInputLength();
+        if (message.length() > limit) message = message.substring(0, limit - 1) + "…";
+        if (speaker.speak(message, TextToSpeech.QUEUE_FLUSH, null, "ci-" + (++speechId))
+                == TextToSpeech.ERROR) speechFailed();
     }
 
     void close() {

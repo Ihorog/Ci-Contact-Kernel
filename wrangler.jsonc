@@ -25,6 +25,9 @@
       "/mcp/*"
     ]
   },
+  "kv_namespaces": [
+    { "binding": "CI_LINK_KV", "id": "eb52bf1f05a04e53abd147729091c427" }
+  ],
   "durable_objects": {
     "bindings": [
       {

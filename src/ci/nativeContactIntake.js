@@ -1,5 +1,7 @@
 'use strict';
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const linkManifest = require('../../config/ci-link.manifest.json');
 const { ControlPlaneRegistry } = require('./registry');
 
 const fail = (status, error) => ({status, body:{ok:false,error}});
@@ -34,6 +36,11 @@ function createNativeContactIntake({ orchestrator, registry, env }) {
         grant.contactId !== declaration.contactId || declaration.evidenceRef !== 'memory:'+memoryId ||
         Date.parse(declaration.expiresAt) > Math.min(body.oauthExpiresAt*1000, Date.parse(grant.validUntil))) {
       return fail(403,'native_contact_operation_mismatch');
+    }
+    // The grant and journal supply the live evidence and expiry, never the static manifest.
+    if (declaration.contactId === linkManifest.declaration.contactId) {
+      const { evidenceRef, expiresAt, ...contact } = declaration;
+      if (!isDeepStrictEqual(contact, linkManifest.declaration)) return fail(400,'ci_link_manifest_mismatch');
     }
     const task = orchestrator.getTask(taskId);
     if (!task || task.id !== taskId || task.signalId !== signalId) return fail(409,'native_contact_task_unavailable');

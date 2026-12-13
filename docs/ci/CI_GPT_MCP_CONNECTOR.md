@@ -16,6 +16,7 @@ Transport: stateless MCP Streamable HTTP over POST.
 
 Supported protocol revisions:
 
+- `2025-11-25`
 - `2025-06-18`
 - `2025-03-26`
 
@@ -151,3 +152,64 @@ Do not mark ChatGPT write integration as active until:
 1. `/mcp/ci` is deployed and live-tested;
 2. the target ChatGPT account/workspace exposes custom MCP/developer-mode connection capability appropriate to the requested operations;
 3. the connector passes live `initialize`, `tools/list`, a read call, and the intended authorized write/confirmation flow.
+
+## CI-MCP-INDEPENDENCE-001 · ROOT #76
+
+The Worker dispatches MCP reads directly to its own control plane. Orange is
+only relevant for a requested local operation. A successful `ci_status`
+reports contact and the public task count scope. It cannot establish Orange,
+CIHUB or provider health. A bound private store is not evidence of a completed task.
+
+### Process recovery
+
+For Worker writes, keep the original `signal.signalId` (1–128 letters, digits,
+periods, underscores, colons or hyphens) and signal across retries. Do not use a
+connection or JSON-RPC ID. Authorized `ci_resolve` returns the committed task.
+A different payload under the same ID fails. `ci_execute` reads the recorded
+outcome and cannot re-run a provider. The seven-day retention window matches
+the task policy. After expiry do not automatically submit the operation again.
+
+Private tasks use separate SQLite objects under the existing
+`CI_LINK_SNAPSHOTS` binding. Authenticated MCP and Link have distinct namespaces.
+Link callers should supply a stable top-level `signalId` for intent retries.
+The legacy public task API still uses isolate memory without `CI_MEMORY_KV`.
+Public state cannot recover private tasks. Losing the private binding blocks
+MCP writes. No change to the production write flag or secrets is required for
+public contact.
+
+### Neuro API
+
+POST `/ci/neuro` with `{"intent":"@Ci Шо в нас"}` for a public status read.
+The built-in phrase matcher dispatches to the same MCP handler. It performs no
+model inference. Browser origins under HTTPS cimeika.com.ua and its subdomains
+may use this status route unless an explicit origin allowlist overrides it.
+
+POST `/ci/neuro/admin` with `{"tool":"ci_state","arguments":{}}` to use the
+Kazkar role. It can call the existing MCP tool set within its existing gates.
+Requires the active MCP write authorization and a Cloudflare Access app JWT
+signed with a trusted key. The server must pin `CI_ACCESS_ISSUER`, `CI_ACCESS_AUD`,
+`CI_ACCESS_JWKS` (public JWKS JSON, refresh on key rotation) and the exact
+`CI_KAZKAR_EMAIL` privately. Missing configuration denies access. Do not use a
+client-provided email, role or domain as authorization. No Access app or
+credentials are provisioned by this change.
+
+### Release evidence
+
+On 2026-12-13, the JS module in active version
+`69c1da50-7d4e-4b68-8b4e-3c0deb7a6446` and the Wrangler dry run of
+`76ab87a` had identical SHA-256
+`283ec30b82c46ffaea965ad7594cb7c7d2fa3e2a1e221dc1f34bb6284ed742fa`.
+This compares Worker code only. Both configured routes matched.
+
+The repository catalog previously listed only ci-plus. The Ci package used
+a different OAuth endpoint, lacked a ChatGPT app mapping and was version
+0.1.0. Do not replace a private 0.1.23 installation with that snapshot.
+Reconcile the private release and its actual registered app ID before rollout.
+A Codex catalog entry alone cannot supply a ChatGPT tool.
+
+Run `npm test` for isolated workerd coverage. The existing deployment verifier
+checks the private binding. Neither check establishes public GPT access.
+After approval and deployment, in a fresh GPT session with Orange and CIHUB
+confirmed offline, send `@Ci Шо в нас`. Record the actual ci_status invocation,
+the Worker timestamp and the corresponding answer. Keep the task open until
+this chain is observed. Merging these Worker paths triggers the main deploy workflow.

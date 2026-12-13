@@ -1,9 +1,15 @@
 {
   "mcpServers": {
+    "ci-contact": {
+      "type": "http",
+      "url": "https://ciplus.cimeika.com.ua/mcp/ci"
+    },
     "ci": {
       "type": "http",
       "url": "https://mcp-http.cimeika.com.ua/mcp",
-      "oauth_resource": "https://mcp-http.cimeika.com.ua"
+      "oauth_resource": "https://mcp-http.cimeika.com.ua",
+      "enabled": false,
+      "required": false
     }
   }
 }

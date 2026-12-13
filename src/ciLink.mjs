@@ -1,9 +1,14 @@
+import { handleJobs, drainJobs } from './background.mjs';
+import { handleProcesses, pruneProcesses, processRequest } from './ciProcesses.mjs';
+import manifest from '../config/ci-link.manifest.json' with { type: 'json' };
+
 const LINK_KEY_PREFIX = 'ci_link:';
-const LINK_TTL_SECONDS = 60 * 60 * 24 * 30;
+const snapshot = manifest.resources[manifest.declaration.resourceRef];
+const LINK_TTL_SECONDS = snapshot.ttlSeconds;
 const MAX_BODY_BYTES = 65_536;
 const MAX_SURFACE_BYTES = 32_768;
-const CONTRACT = 'ci-link/v1';
-const COORDINATE = 'CI.LINK';
+const CONTRACT = manifest.contract;
+const COORDINATE = manifest.coordinate;
 const SENSITIVE_KEY = /(token|secret|password|authorization|cookie|api[-_]?key|private[-_]?key|credential)/i;
 
 function responseHeaders(extra = {}) {
@@ -46,7 +51,7 @@ async function secureEqual(left, right) {
   return diff === 0;
 }
 
-async function authorize(request, env = {}) {
+export async function authorize(request, env = {}) {
   const expected = String(env.CI_LINK_TOKEN || env.CI_MCP_TOKEN || '').trim();
   if (!expected) {
     return {
@@ -108,27 +113,92 @@ async function readJson(request) {
 }
 
 function kvBinding(env = {}) {
-  const kv = env.CI_MEMORY_KV;
+  const kv = env[snapshot.binding] ?? env.CI_MEMORY_KV;
   return kv && typeof kv.get === 'function' && typeof kv.put === 'function' ? kv : null;
 }
 
-async function saveLinkState(principal, state, env) {
-  const kv = kvBinding(env);
-  if (!kv) return false;
-  await kv.put(`${LINK_KEY_PREFIX}${principal}`, JSON.stringify(state), {
-    expirationTtl: LINK_TTL_SECONDS,
-  });
-  return true;
-}
-
-async function loadLinkState(principal, env) {
+async function readSnapshot(key, env) {
   const kv = kvBinding(env);
   if (!kv) return null;
-  try {
-    return await kv.get(`${LINK_KEY_PREFIX}${principal}`, { type: 'json' });
-  } catch {
-    return null;
+  const state = await kv.get(key, { type: 'json' });
+  if (state || !env.CI_MEMORY_KV || kv === env.CI_MEMORY_KV) return state;
+  // An old namespace may still hold snapshots during a rolling migration.
+  return env.CI_MEMORY_KV.get(key, { type: 'json' });
+}
+
+// One private object per principal serializes writes across Worker isolates.
+// Retain the latest acknowledged value for strongly consistent reads while
+// Workers KV propagates. No bearer credential enters this object.
+export class CiLinkSnapshots {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
   }
+
+  async fetch(request) {
+    if (new URL(request.url).pathname.startsWith('/ci/background/')) {
+      return this.ctx.blockConcurrencyWhile(() => handleJobs(request, this.ctx.storage));
+    }
+    if (new URL(request.url).pathname.startsWith('/ci/')) {
+      return this.ctx.blockConcurrencyWhile(() => handleProcesses(request, this.ctx.storage));
+    }
+    const { key, state } = await request.json();
+    const storage = this.ctx.storage;
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const record = await storage.get('latest');
+      const latest = record && record.expires > Date.now()
+        ? record.state : await readSnapshot(key, this.env);
+      if (!state) return Response.json(latest);
+      if (latest && state.lastSeenAt <= latest.lastSeenAt) {
+        return Response.json({ error: 'ci_link_stale_write' }, { status: 409 });
+      }
+      if (!state.lastSnapshotAt && latest) {
+        state.surface = latest.surface;
+        state.lastSnapshotAt = latest.lastSnapshotAt;
+      }
+      await kvBinding(this.env).put(key, JSON.stringify(state), { expirationTtl: LINK_TTL_SECONDS });
+      const expires = Date.now() + LINK_TTL_SECONDS * 1000;
+      await storage.setAlarm(expires);
+      await storage.put('latest', { state, expires });
+      return Response.json(state);
+    });
+  }
+
+  async alarm() {
+    const { storage } = this.ctx;
+    if (storage.sql?.exec("SELECT name FROM sqlite_master WHERE name='jobs'").toArray().length) {
+      return this.ctx.blockConcurrencyWhile(() => drainJobs(storage));
+    }
+    if (storage.sql?.exec("SELECT name FROM sqlite_master WHERE name='processes'").toArray().length) {
+      const next = pruneProcesses(storage);
+      if (next) await storage.setAlarm(next);
+      return;
+    }
+    const record = await storage.get('latest');
+    if (record && record.expires <= Date.now()) await this.ctx.storage.delete('latest');
+  }
+}
+
+async function exchangeSnapshot(principal, state, env) {
+  const key = LINK_KEY_PREFIX + principal;
+  const objects = env.CI_LINK_SNAPSHOTS;
+  if (objects) {
+    const response = await objects.get(objects.idFromName(key)).fetch('https://snapshot.internal/', {
+      method: 'POST', body: JSON.stringify({ key, state }),
+    });
+    if (response.status === 409) return { conflict: true };
+    if (!response.ok) throw new Error('Snapshot store unavailable');
+    return { data: await response.json(), durable: true };
+  }
+  const kv = kvBinding(env);
+  const previous = await readSnapshot(key, env);
+  if (!state) return { data: previous, durable: Boolean(previous) };
+  if (!state.lastSnapshotAt && previous) {
+    state.surface = previous.surface;
+    state.lastSnapshotAt = previous.lastSnapshotAt;
+  }
+  if (kv) await kv.put(key, JSON.stringify(state), { expirationTtl: LINK_TTL_SECONDS });
+  return { data: state, durable: Boolean(kv) };
 }
 
 async function readResponse(response) {
@@ -178,14 +248,13 @@ export async function handleCiLink(request, env = {}, baseFetch) {
   }
 
   const principal = normalizePrincipal(payload.principal || request.headers.get('x-ci-principal'));
-  const previous = await loadLinkState(principal, env);
   const requestedMode = String(payload.mode || 'contact');
   const mode = request.method === 'GET'
     ? 'status'
     : ['contact', 'sync', 'status'].includes(requestedMode) ? requestedMode : 'contact';
 
-  const rawSurface = payload.surface ?? payload.snapshot ?? payload.coordinateMap;
-  let surface = previous?.surface || null;
+  const rawSurface = mode === 'status' ? null : payload.surface ?? payload.snapshot ?? payload.coordinateMap;
+  let surface = null;
   let acceptedSurface = false;
   if (rawSurface && typeof rawSurface === 'object' && !Array.isArray(rawSurface)) {
     const sanitized = sanitize(rawSurface);
@@ -195,17 +264,26 @@ export async function handleCiLink(request, env = {}, baseFetch) {
     acceptedSurface = true;
   }
 
-  const source = String(payload.source || previous?.source || 'ci.client').slice(0, 160);
-  const state = {
+  const source = String(payload.source || 'ci.client').slice(0, 160);
+  const update = mode === 'status' ? null : {
     contract: CONTRACT,
     coordinate: COORDINATE,
     principal,
     source,
     lastSeenAt: now,
-    lastSnapshotAt: acceptedSurface ? now : previous?.lastSnapshotAt || null,
+    lastSnapshotAt: acceptedSurface ? now : null,
     surface,
   };
-  const durable = await saveLinkState(principal, state, env);
+  let stored;
+  try {
+    stored = await exchangeSnapshot(principal, update, env);
+  } catch {
+    return json({ error: 'ci_link_storage_unavailable' }, 503);
+  }
+  if (stored.conflict) return json({ error: 'ci_link_stale_write' }, 409);
+  const state = stored.data;
+  surface = state?.surface ?? null;
+  const durable = stored.durable && Boolean(surface);
 
   const statusResponse = await baseFetch(localRequest(request, '/ci/status'));
   const ciStatus = await readResponse(statusResponse);
@@ -218,11 +296,14 @@ export async function handleCiLink(request, env = {}, baseFetch) {
       source: `ci.link:${source}`,
       context: sanitize(payload.context || {}),
     };
-    const taskResponse = await baseFetch(localRequest(request, '/ci/signal', {
+    const signalRequest = localRequest(request, '/ci/signal', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(signal),
-    }));
+      body: JSON.stringify({ ...signal, signalId: payload.signalId ?? crypto.randomUUID() }),
+    });
+    const taskResponse = env.CI_LINK_SNAPSHOTS
+      ? await processRequest(signalRequest, env, 'link:' + principal)
+      : await baseFetch(signalRequest);
     const taskEnvelope = await readResponse(taskResponse);
     if (!taskResponse.ok) {
       return json({ error: 'ci_signal_failed', upstream: taskEnvelope }, 502);
@@ -241,11 +322,11 @@ export async function handleCiLink(request, env = {}, baseFetch) {
       receivedAt: now,
       durableSnapshot: durable,
       snapshotAccepted: acceptedSurface,
-      lastSnapshotAt: state.lastSnapshotAt,
+      lastSnapshotAt: state?.lastSnapshotAt ?? null,
       nextSyncSuggestedAt: nextSyncAt(now),
     },
     ci: ciStatus,
-    surface: state.surface,
+    surface,
     task,
     evidence: {
       auth: 'bearer',

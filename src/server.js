@@ -154,6 +154,11 @@ function createApp(options = {}) {
   app.use('/ciopen', ciRateLimiter);
   app.use('/mcp/keenetic', ciRateLimiter);
 
+  if (runtimeEnv.VERCEL) {
+    const { backgroundProxy } = require('./backgroundProxy');
+    app.use(backgroundProxy(orchestrator, options.fetchImpl || globalThis.fetch));
+  }
+
   app.post('/ci/signal', async (req, res) => {
     const payload = req.body || {};
     // Owner operations must never fall through to the public task queue.

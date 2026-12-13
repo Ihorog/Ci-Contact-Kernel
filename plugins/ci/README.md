@@ -4,7 +4,7 @@
 
 This package bundles the Ci orchestration skill and the remote Ci MCP server configuration.
 
-The MCP endpoint is `https://mcp-http.cimeika.com.ua/mcp` and uses the Ci OAuth resource at `https://mcp-http.cimeika.com.ua`.
+The default contact server is `https://ciplus.cimeika.com.ua/mcp/ci`. The older local operator entry retains its original OAuth resource and is disabled by default. Never forward its credentials to the contact server.
 
 The plugin intentionally does not contain `.app.json` yet. A ChatGPT registered-app mapping must reference the real technical ID returned by ChatGPT Developer Mode; that ID must never be invented or guessed.
 

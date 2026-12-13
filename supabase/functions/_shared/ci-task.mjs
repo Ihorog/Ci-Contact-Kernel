@@ -64,7 +64,14 @@ function signalText(payload) {
   const direct = payload.message || payload.text || payload.command || "";
   let serialized = "";
   try {
-    serialized = JSON.stringify(payload);
+    // Ci Link sets source from the caller's channel. Keep it on the task
+    // for attribution, but classify the intent and context independently.
+    if (typeof payload.source === "string" && payload.source.startsWith("ci.link:") && direct) {
+      const { source, ...signal } = payload;
+      serialized = JSON.stringify(signal);
+    } else {
+      serialized = JSON.stringify(payload);
+    }
   } catch {
     serialized = "";
   }

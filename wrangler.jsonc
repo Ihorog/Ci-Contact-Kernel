@@ -25,8 +25,12 @@
       "/mcp/*"
     ]
   },
+  "kv_namespaces": [
+    { "binding": "CI_LINK_KV", "id": "eb52bf1f05a04e53abd147729091c427" }
+  ],
   "durable_objects": {
     "bindings": [
+      { "name": "CI_LINK_SNAPSHOTS", "class_name": "CiLinkSnapshots" },
       {
         "name": "VODYANYI_STATE",
         "class_name": "VodyanyiState"
@@ -37,7 +41,8 @@
     {
       "tag": "vodyanyi-v1",
       "new_sqlite_classes": ["VodyanyiState"]
-    }
+    },
+    { "tag": "ci-link-snapshots-v1", "new_sqlite_classes": ["CiLinkSnapshots"] }
   ],
   "observability": {
     "enabled": true

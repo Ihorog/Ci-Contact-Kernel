@@ -1,6 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 
+function defaultMemoryPath() {
+  return process.env.VERCEL
+    ? path.resolve('/tmp/ci-contact-kernel/ci-memory.jsonl')
+    : path.resolve(process.cwd(), 'data/ci-memory.jsonl');
+}
+
 class MemoryStore {
   constructor(filePath) {
     this.filePath = filePath;
@@ -135,4 +141,4 @@ class MemoryStore {
   }
 }
 
-module.exports = { MemoryStore };
+module.exports = { MemoryStore, defaultMemoryPath };

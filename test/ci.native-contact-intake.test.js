@@ -51,3 +51,26 @@ test('receipt is pinned to original operation even when server grants change',t=
   const result=a.admit({...body,request:{...body.request,signalId:'signal-2'}},now);
   assert.equal(result.status,409); assert.equal(a.registry.list().length,1);
 });
+
+test('Ci Link mixer requires both the manifest and a separate bound operation', t => {
+  const { declaration } = require('../config/ci-link.manifest.json');
+  const { env, make } = setup(t);
+  const candidate = {
+    ...body,
+    request: { ...body.request, declaration: { ...declaration, evidenceRef: 'memory:1', expiresAt: until } },
+  };
+  const runtime = make();
+  assert.equal(runtime.admit(candidate, now).status, 403);
+  env.CI_NATIVE_CONTACT_BINDINGS = JSON.stringify({ 'client-alpha': {
+    ...grant, operatorId: declaration.operatorId, contactId: declaration.contactId,
+    ports: declaration.ports, transportRefs: [declaration.transportRef, 'other'],
+    resourceRefs: [declaration.resourceRef], returnRefs: [declaration.returnRef],
+  } });
+  const changed = structuredClone(candidate);
+  changed.request.declaration.transportRef = 'other';
+  assert.equal(runtime.admit(changed, now).body.error, 'ci_link_manifest_mismatch');
+  const outcome = runtime.admit(candidate, now);
+  assert.equal(outcome.status, 201);
+  assert.equal(outcome.body.eligible, false);
+  assert.equal(make().admit(candidate, now).body.changed, false);
+});

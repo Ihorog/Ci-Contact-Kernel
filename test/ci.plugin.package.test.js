@@ -24,7 +24,12 @@ test('Ci plugin package contract', () => {
   assert.equal(manifest.mcpServers, './.mcp.json');
   assert.equal(Object.hasOwn(manifest, 'apps'), false, 'apps must be added only after real ChatGPT MCP registration');
 
+  assert.equal(mcp.mcpServers['ci-contact'].url, 'https://ciplus.cimeika.com.ua/mcp/ci');
+  assert.equal(marketplace.plugins.find(p => p.name === 'ci').source.path, './plugins/ci');
+  assert.match(skill, /Шо в нас[\s\S]*ci_status/);
   const ciMcp = mcp.mcpServers?.ci;
+  assert.equal(ciMcp.enabled, false);
+  assert.equal(ciMcp.required, false);
   assert.equal(ciMcp?.type, 'http');
   assert.equal(ciMcp?.url, 'https://mcp-http.cimeika.com.ua/mcp');
   assert.equal(ciMcp?.oauth_resource, 'https://mcp-http.cimeika.com.ua');

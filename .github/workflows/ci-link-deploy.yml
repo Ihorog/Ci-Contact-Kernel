@@ -10,6 +10,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'config/ci-link*.json'
+      - 'scripts/verify-ci-link.mjs'
       - 'src/ciLink.mjs'
       - 'src/workerWithCiMcp.mjs'
       - 'src/worker.mjs'
@@ -36,16 +38,13 @@ jobs:
       CI_MCP_TOKEN: ${{ secrets.CI_MCP_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-        if: ${{ !inputs.verify_only }}
 
       - uses: actions/setup-node@v7
-        if: ${{ !inputs.verify_only }}
         with:
           node-version: 22
           cache: npm
 
       - run: npm ci
-        if: ${{ !inputs.verify_only }}
       - run: npm test
         if: ${{ !inputs.verify_only }}
 
@@ -77,32 +76,18 @@ jobs:
           LINK_TOKEN="${CI_LINK_TOKEN:-${CI_MCP_TOKEN:-}}"
           printf '%s' "$LINK_TOKEN" | npx wrangler secret put CI_LINK_TOKEN
 
-      - name: Verify live Ci Link
-        shell: bash
+      - name: Verify deployed Worker through its private service binding
+        timeout-minutes: 4
+        run: node scripts/verify-ci-link.mjs
+
+      - name: Check public browser routes separately
         run: |
-          set -euo pipefail
-          LINK_TOKEN="${CI_LINK_TOKEN:-${CI_MCP_TOKEN:-}}"
-          test -n "$LINK_TOKEN"
-          BASE='https://ciplus.cimeika.com.ua'
-
-          curl --max-time 10 --fail --silent --show-error --retry 5 --retry-delay 2 \
-            "$BASE/ci/status" > /tmp/ci-status.json
-
-          curl --max-time 10 --fail --silent --show-error --retry 5 --retry-delay 2 \
-            -X POST "$BASE/ci" \
-            -H "Authorization: Bearer $LINK_TOKEN" \
-            -H 'Content-Type: application/json' \
-            --data '{"mode":"sync","principal":"chatgpt-ci","source":"github.actions.deploy","surface":{"contract":"ci-link/v1","classes":["remote-ci-contact"],"evidence":"github-actions-production-smoke"}}' \
-            > /tmp/ci-link.json
-
-          jq -e '.status == "ok" and .workerActive == true' /tmp/ci-status.json >/dev/null
-          jq -e '.ok == true and .link.state == "VERIFIED_CONTACT" and .link.durableSnapshot == true and .evidence.requestAccepted == true' /tmp/ci-link.json >/dev/null
-          echo 'Ci Link production verification passed.'
-
-      - name: Verify Ci Point action route
-        if: always()
-        run: |
-          curl --max-time 10 --fail --silent --show-error --retry 3 -D /tmp/action-headers https://cimeika.com.ua/ci-point/action/ -o /dev/null || {
-            grep -Ei '^(HTTP/|cf-mitigated:|cf-ray:|content-type:|server:)' /tmp/action-headers
-            exit 1
-          }
+          for url in https://ciplus.cimeika.com.ua/ci/status https://cimeika.com.ua/ci-point/action/; do
+            code=$(curl --max-time 15 --silent --show-error -D /tmp/headers -o /dev/null -w '%{http_code}' "$url")
+            if [[ $code == 403 ]] && grep -qi '^cf-mitigated: challenge' /tmp/headers; then
+              echo "::warning::Browser challenge at $url. Public automated access unverified."
+            elif [[ $code != 200 ]]; then
+              echo "::error::$url returned $code"
+              exit 1
+            fi
+          done

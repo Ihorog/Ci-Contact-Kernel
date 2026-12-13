@@ -1,0 +1,9 @@
+{
+  "name": "ci-link-check",
+  "compatibility_date": "2026-08-29",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [
+    { "binding": "KERNEL", "service": "ci-contact-kernel", "remote": true }
+  ]
+}

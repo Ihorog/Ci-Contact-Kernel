@@ -162,3 +162,39 @@ test('Ci Link source labels cannot turn a status query into a deployment or auth
     assert.equal(task.status, status);
   }
 });
+
+test('legacy snapshots remain readable when introducing a dedicated binding', async () => {
+  const env = makeEnv();
+  await env.CI_MEMORY_KV.put('ci_link:owner', JSON.stringify({ surface: { prior: true } }));
+  env.CI_LINK_KV = makeKv();
+  const response = await worker.fetch(new Request('https://example.test/ci', { headers: authHeaders() }), env);
+  assert.deepEqual((await response.json()).surface, { prior: true });
+});
+
+test('a delayed write cannot replace a newer snapshot for the same principal', async () => {
+  const { CiLinkSnapshots } = await import('../src/ciLink.mjs');
+  const values = new Map();
+  const ctx = {
+    blockConcurrencyWhile: callback => callback(),
+    storage: {
+      get: key => values.get(key), put: (key, value) => values.set(key, value),
+      async setAlarm() {}, delete: key => values.delete(key),
+    },
+  };
+  const env = { CI_LINK_KV: makeKv() };
+  const object = new CiLinkSnapshots(ctx, env);
+  const key = 'ci_link:owner';
+  function write(time) {
+    const state = { lastSeenAt: time, lastSnapshotAt: time, surface: { time } };
+    return object.fetch(new Request('https://snapshot.internal/', {
+      method: 'POST', body: JSON.stringify({ key, state }),
+    }));
+  }
+  const latest = '2026-12-13T00:00:02.000Z';
+  assert.equal((await write(latest)).status, 200);
+  assert.equal((await write('2026-12-13T00:00:01.000Z')).status, 409);
+  assert.equal((await env.CI_LINK_KV.get(key, { type: 'json' })).surface.time, latest);
+  values.get('latest').expires = 0;
+  await object.alarm();
+  assert.equal(values.has('latest'), false);
+});

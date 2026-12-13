@@ -8,6 +8,7 @@ const {
 } = ciMcpCore;
 
 export { VodyanyiState };
+export { CiLinkSnapshots } from './ciLink.mjs';
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('origin') || '';

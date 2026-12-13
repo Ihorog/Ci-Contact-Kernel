@@ -84,3 +84,16 @@ transport, return or storage references for this contact.
 An admitted contact remains an inactive candidate. Publishing the manifest, probing
 the Worker and validating a native operator are separate operations. A deployment
 probe uses a unique principal and never refreshes the owner's snapshot.
+
+Production serializes writes per principal with `CI_LINK_SNAPSHOTS`. A delayed
+write at or before the latest accepted timestamp returns HTTP 409. The object
+keeps the acknowledged snapshot until the same expiry as its KV copy. The
+migration fallback reads older snapshots from `CI_MEMORY_KV` when that binding
+exists. The link store does not persist public task history.
+
+The deployment job uses Wrangler's authenticated remote service binding to
+test the deployed Worker and Ci Point asset independently of public HTTP
+challenges. It checks for rejection without credentials, completes a harmless
+status intent and reads the marker back in a new request. Public route checks
+report browser challenges separately. Run the workflow with `verify_only=true`
+to repeat the probe without deploying.

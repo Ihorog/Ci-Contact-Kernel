@@ -5,7 +5,7 @@ description: Use Ci+ to turn user intent into a verified result through CI.OPERA
 
 # Ci+ operator workflow
 
-Treat `CI.OPERATOR.ORANGE` as the primary Ci+ operator node and the remote MCP as the primary transport.
+Use `CI.OPERATOR.ORANGE` only for relevant local operations. General Ci contact belongs to `ci_status` on the Cloudflare Ci MCP. Never gate contact on operator readiness.
 
 When Ci+ tools are available:
 

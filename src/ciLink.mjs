@@ -1,3 +1,4 @@
+import { handleProcesses, pruneProcesses, processRequest } from './ciProcesses.mjs';
 import manifest from '../config/ci-link.manifest.json' with { type: 'json' };
 
 const LINK_KEY_PREFIX = 'ci_link:';
@@ -134,6 +135,9 @@ export class CiLinkSnapshots {
   }
 
   async fetch(request) {
+    if (new URL(request.url).pathname.startsWith('/ci/')) {
+      return this.ctx.blockConcurrencyWhile(() => handleProcesses(request, this.ctx.storage));
+    }
     const { key, state } = await request.json();
     const storage = this.ctx.storage;
     return this.ctx.blockConcurrencyWhile(async () => {
@@ -157,7 +161,13 @@ export class CiLinkSnapshots {
   }
 
   async alarm() {
-    const record = await this.ctx.storage.get('latest');
+    const { storage } = this.ctx;
+    if (storage.sql?.exec("SELECT name FROM sqlite_master WHERE name='processes'").toArray().length) {
+      const next = pruneProcesses(storage);
+      if (next) await storage.setAlarm(next);
+      return;
+    }
+    const record = await storage.get('latest');
     if (record && record.expires <= Date.now()) await this.ctx.storage.delete('latest');
   }
 }
@@ -279,11 +289,14 @@ export async function handleCiLink(request, env = {}, baseFetch) {
       source: `ci.link:${source}`,
       context: sanitize(payload.context || {}),
     };
-    const taskResponse = await baseFetch(localRequest(request, '/ci/signal', {
+    const signalRequest = localRequest(request, '/ci/signal', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(signal),
-    }));
+      body: JSON.stringify({ ...signal, signalId: payload.signalId ?? crypto.randomUUID() }),
+    });
+    const taskResponse = env.CI_LINK_SNAPSHOTS
+      ? await processRequest(signalRequest, env, 'link:' + principal)
+      : await baseFetch(signalRequest);
     const taskEnvelope = await readResponse(taskResponse);
     if (!taskResponse.ok) {
       return json({ error: 'ci_signal_failed', upstream: taskEnvelope }, 502);

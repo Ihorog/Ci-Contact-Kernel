@@ -1,3 +1,5 @@
+import { isKazkar, neuroMessage } from './ciNeuro.mjs';
+import { processRequest } from './ciProcesses.mjs';
 import baseWorker, { VodyanyiState } from './worker.mjs';
 import ciMcpCore from './ciMcpCore.js';
 import { handleCiLink } from './ciLink.mjs';
@@ -47,7 +49,12 @@ async function readJson(request, env) {
   }
 }
 
-async function handleCiMcp(request, env) {
+async function handleCiMcp(request, env, neuro) {
+  const origin = request.headers.get('origin');
+  if (neuro === '/ci/neuro' && !env.CI_MCP_ALLOWED_ORIGINS
+      && /^https:\/\/(?:[a-z0-9-]+\.)*cimeika\.com\.ua$/i.test(origin)) {
+    env = { ...env, CI_MCP_ALLOWED_ORIGINS: origin };
+  }
   const allowed = validateOrigin(request.headers, env);
   if (!allowed.ok) return json({ error: 'Origin not allowed.' }, 403, request, env);
 
@@ -76,9 +83,15 @@ async function handleCiMcp(request, env) {
     return json({ error: 'Method not allowed.' }, 405, request, env, { allow: 'POST, OPTIONS' });
   }
 
+  const admin = neuro === '/ci/neuro/admin';
+  if (admin && (!await ciMcpCore.canWrite(request.headers, env) || !await isKazkar(request, env))) {
+    return json({ error: 'Forbidden' }, 403, request, env);
+  }
   const parsed = await readJson(request, env);
   if (parsed.errorResponse) return parsed.errorResponse;
 
+  const message = neuro ? neuroMessage(parsed.value, admin) : parsed.value;
+  if (neuro && !message) return json({ error: 'Unsupported intent' }, 400, request, env);
   const originUrl = new URL(request.url);
   const fetchControlPlane = async (input, init = {}) => {
     const requestedUrl = new URL(typeof input === 'string' ? input : input.url);
@@ -89,17 +102,25 @@ async function handleCiMcp(request, env) {
       headers,
       body: init.body,
     });
+    if (requestedUrl.pathname !== '/ci/status' && await ciMcpCore.canWrite(request.headers, env)) {
+      return processRequest(localRequest, env, 'mcp');
+    }
     return baseWorker.fetch(localRequest, env);
   };
 
   const result = await handleCiMcpMessage({
-    message: parsed.value,
+    message,
     headers: request.headers,
     env,
     fetchImpl: fetchControlPlane,
     baseUrl: originUrl.origin,
   });
 
+  if (neuro && result.response?.result) {
+    const { structuredContent, isError } = result.response.result;
+    return json({ role: admin ? 'kazkar' : 'user', tool: message.params.name, result: structuredContent, isError },
+      isError ? 422 : 200, request, env);
+  }
   if (result.notification || result.response == null) {
     return new Response(null, { status: result.httpStatus || 202, headers: corsHeaders(request, env) });
   }
@@ -123,9 +144,10 @@ export default {
       }
     }
 
-    if (pathname === '/mcp/ci' || pathname === '/mcp/ci/') {
+    const neuro = pathname === '/ci/neuro' || pathname === '/ci/neuro/admin';
+    if (neuro || pathname === '/mcp/ci' || pathname === '/mcp/ci/') {
       try {
-        return await handleCiMcp(request, env);
+        return await handleCiMcp(request, env, neuro ? pathname : null);
       } catch (error) {
         console.error('Ci MCP Worker request failed', error);
         return json({ error: 'Internal Ci MCP error.' }, 500, request, env);

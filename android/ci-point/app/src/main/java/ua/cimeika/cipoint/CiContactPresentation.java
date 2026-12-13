@@ -9,30 +9,6 @@ final class CiContactPresentation {
 
     private CiContactPresentation() { }
 
-    static boolean asksForStatus(String text) {
-        if (text == null) return false;
-        String normalized = text.trim().toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ");
-        return normalized.matches("(?:(?:@?ci|сі|си)[,!.]? )?(?:[шщ]о в нас|статус|стан (?:сі|ci))[?!.]*");
-    }
-
-    static JSONObject cloudStatus(JSONObject response) throws Exception {
-        JSONObject data = response.getJSONObject("result");
-        if (!"ci_status".equals(response.getString("tool"))
-                || !Boolean.FALSE.equals(response.get("isError"))
-                || !"ok".equals(data.getString("status"))
-                || !"cloudflare-workers".equals(data.getString("runtime"))
-                || !Boolean.TRUE.equals(data.get("workerActive"))) {
-            throw new IllegalStateException("unverified_status");
-        }
-        String timestamp = data.getString("timestamp");
-        String time = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss", java.util.Locale.ROOT)
-                .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.parse(timestamp));
-        return new JSONObject()
-                .put("answer", "Сі на зв’язку. Час відповіді сервера " + time + " UTC.")
-                .put("evidence", new JSONObject().put("verified", true)
-                        .put("tool", "ci_status").put("timestamp", timestamp));
-    }
-
     static JSONObject status(String message) {
         JSONObject result = new JSONObject();
         try {

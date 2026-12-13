@@ -27,23 +27,26 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class CiPointVoiceContactTest {
-    @Test public void cloudStatusOnlySpeaksVerifiedReads() throws Exception {
-        assertTrue(CiContactPresentation.asksForStatus("Сі, шо в нас?"));
-        assertTrue(CiContactPresentation.asksForStatus("Що в нас"));
-        assertFalse(CiContactPresentation.asksForStatus("Сі, що в нас і замов воду"));
-        assertFalse(CiContactPresentation.asksForStatus("контакт"));
-        JSONObject data = new JSONObject().put("status", "ok").put("workerActive", true)
-                .put("runtime", "cloudflare-workers").put("timestamp", "2026-12-13T08:17:38.119Z");
-        JSONObject reply = new JSONObject().put("tool", "ci_status").put("isError", false).put("result", data);
-        JSONObject result = CiContactPresentation.cloudStatus(reply);
-        assertTrue(CiContactPresentation.speakableAnswer(result));
-        assertTrue(result.getString("answer").contains("08:17:38 UTC"));
-        data.put("workerActive", false);
-        try {
-            CiContactPresentation.cloudStatus(reply);
-            fail("inactive Worker must not announce success");
-        } catch (IllegalStateException expected) {
-            assertEquals("unverified_status", expected.getMessage());
+    @Test public void voiceHandoffUsesOnlyThePublicVoiceLink() {
+        List<android.content.Intent> attempts = new ArrayList<>();
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Context isolated = new ContextWrapper(app) {
+            @Override public void startActivity(android.content.Intent intent) {
+                attempts.add(intent);
+                if (intent.getPackage() != null) throw new android.content.ActivityNotFoundException();
+            }
+        };
+        assertEquals("accepted_web", new ChatGptAndroidAdapter(isolated).openVoice());
+        assertEquals(2, attempts.size());
+        assertEquals("com.openai.chatgpt", attempts.get(0).getPackage());
+        assertNull(attempts.get(1).getPackage());
+        for (android.content.Intent intent : attempts) {
+            assertEquals(android.content.Intent.ACTION_VIEW, intent.getAction());
+            assertEquals("https://chatgpt.com/?mode=voice", intent.getDataString());
+            assertNull(intent.getExtras());
+            assertNull(intent.getClipData());
+            assertTrue((intent.getFlags() & android.content.Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+            assertEquals(0, intent.getFlags() & android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
         }
     }
 

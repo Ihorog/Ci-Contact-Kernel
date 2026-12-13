@@ -658,6 +658,13 @@ public final class CiOverlayService extends Service {
         fold("conversation");
         android.util.Log.i("CiPointGesture", "hold conversation");
         cancelPendingTapActivation();
+        if (!BuildConfig.CI_SYNTHETIC_TEST && !"field".equals(BuildConfig.BUILD_TYPE)) {
+            stopVoiceContact();
+            String route = externalAssistant == null ? "failed" : externalAssistant.openVoice();
+            android.util.Log.i("CiPointGesture", "voice handoff " + route);
+            if ("failed".equals(route)) showTypedContact();
+            return;
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
                 || !SpeechRecognizer.isRecognitionAvailable(this)
                 || voiceController == null) {

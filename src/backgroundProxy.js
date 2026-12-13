@@ -17,7 +17,7 @@ function backgroundProxy(orchestrator, fetchImpl) {
       if (req.get('Idempotency-Key')) headers['idempotency-key'] = req.get('Idempotency-Key');
     }
     if (!/^\/[a-z0-9/-]+$/.test(route)) return res.sendStatus(400);
-    const url = new URL('https://ciplus.cimeika.com.ua/ci/background' + route);
+    const url = new URL('https://ci-vercel-queue.iglu963.workers.dev/ci/background' + route);
     if (req.query.limit) url.searchParams.set('limit', String(req.query.limit));
     const options = { method: status ? 'GET' : req.method, headers, redirect: 'error', signal: AbortSignal.timeout(10000) };
     if (req.method === 'POST') {

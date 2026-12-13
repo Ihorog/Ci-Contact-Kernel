@@ -19,7 +19,9 @@ test('Vercel cold start serves /ci/status when local data directory cannot be cr
   fs.writeFileSync(path.join(root, 'data'), '');
   process.chdir(root);
   process.env.VERCEL = '1';
-  const app = require('../src/server');
+  const app = require('../src/server').createApp({
+    fetchImpl: async () => Response.json({ durableStorage: true, queueDepth: 0, workerActive: true })
+  });
   const { body } = await request(app).get('/ci/status').expect(200).expect('Content-Type', /json/);
   assert.equal(typeof body.queueDepth, 'number');
 });

@@ -1,3 +1,4 @@
+import { handleJobs, drainJobs } from './background.mjs';
 import { handleProcesses, pruneProcesses, processRequest } from './ciProcesses.mjs';
 import manifest from '../config/ci-link.manifest.json' with { type: 'json' };
 
@@ -50,7 +51,7 @@ async function secureEqual(left, right) {
   return diff === 0;
 }
 
-async function authorize(request, env = {}) {
+export async function authorize(request, env = {}) {
   const expected = String(env.CI_LINK_TOKEN || env.CI_MCP_TOKEN || '').trim();
   if (!expected) {
     return {
@@ -135,6 +136,9 @@ export class CiLinkSnapshots {
   }
 
   async fetch(request) {
+    if (new URL(request.url).pathname.startsWith('/ci/background/')) {
+      return this.ctx.blockConcurrencyWhile(() => handleJobs(request, this.ctx.storage));
+    }
     if (new URL(request.url).pathname.startsWith('/ci/')) {
       return this.ctx.blockConcurrencyWhile(() => handleProcesses(request, this.ctx.storage));
     }
@@ -162,6 +166,9 @@ export class CiLinkSnapshots {
 
   async alarm() {
     const { storage } = this.ctx;
+    if (storage.sql?.exec("SELECT name FROM sqlite_master WHERE name='jobs'").toArray().length) {
+      return this.ctx.blockConcurrencyWhile(() => drainJobs(storage));
+    }
     if (storage.sql?.exec("SELECT name FROM sqlite_master WHERE name='processes'").toArray().length) {
       const next = pruneProcesses(storage);
       if (next) await storage.setAlarm(next);

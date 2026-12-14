@@ -1,0 +1,83 @@
+name: Ci cloud health
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ci-cloud-health.yml'
+
+permissions: {}
+
+jobs:
+  cloud-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check public cloud contracts without creating jobs
+        shell: python
+        run: |
+          import json
+          import subprocess
+          import sys
+          import time
+
+          def link(data):
+              channel = data.get('link', {})
+              return (data.get('ok') is True
+                      and channel.get('coordinate') == 'CI.LINK'
+                      and channel.get('trustState') == 'CHANNEL_AUTHORIZED'
+                      and channel.get('principal') == 'chatgpt-ci'
+                      and data.get('core', {}).get('verified') is True)
+
+          def queue(data):
+              depth = data.get('queueDepth')
+              return (data.get('durableStorage') is True
+                      and data.get('storage') == 'cloudflare-durable-object-sqlite'
+                      and data.get('workerMode') == 'durable-object-alarm'
+                      and type(depth) is int and depth >= 0
+                      and (depth == 0 or data.get('workerActive') is True))
+
+          def check(url, validate):
+              # Never follow redirects or log response bodies.
+              response = subprocess.run([
+                  'curl', '-q', '--silent', '--max-time', '10', '--max-filesize', '262144',
+                  '--header', 'Cache-Control: no-cache', '--write-out', '%{http_code}', url
+              ], capture_output=True, timeout=13)
+              code = response.stdout[-3:]
+              if response.returncode:
+                  return 'curl exit ' + str(response.returncode)
+              if code != b'200':
+                  return 'HTTP ' + str(int(code))
+              data = json.loads(response.stdout[:-3])
+              return None if validate(data) else 'unexpected status fields'
+
+          endpoints = [
+              ('CI.LINK', 'https://ci-link.vercel.app/ci', link),
+              ('Cloudflare queue', 'https://ci-vercel-queue.iglu963.workers.dev/ci/background/status', queue),
+              ('Direct domain', 'https://ciplus.cimeika.com.ua/ci/background/status', queue),
+              ('Vercel relay', 'https://ci-contact-kernel.vercel.app/ci/status', queue),
+          ]
+          failed = False
+          for name, url, validate in endpoints:
+              for attempt in range(3):
+                  if attempt:
+                      time.sleep(2 ** attempt)
+                  try:
+                      error = check(url, validate)
+                  except (ValueError, AttributeError, OSError, subprocess.TimeoutExpired) as exc:
+                      error = type(exc).__name__
+                  # The application uses the Workers service binding. A runner can
+                  # be denied on the separate public domain even when both paths work.
+                  if name == 'Direct domain' and error == 'HTTP 403':
+                      print('::warning title=Direct domain::HTTP 403 from this runner')
+                      error = None
+                      break
+                  if not error:
+                      print(name + ' OK')
+                      break
+              if error:
+                  print('::error title=' + name + '::' + error)
+                  failed = True
+          sys.exit(int(failed))

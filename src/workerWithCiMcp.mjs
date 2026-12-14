@@ -2,7 +2,8 @@ import { isKazkar, neuroMessage } from './ciNeuro.mjs';
 import { processRequest } from './ciProcesses.mjs';
 import baseWorker, { VodyanyiState } from './worker.mjs';
 import ciMcpCore from './ciMcpCore.js';
-import { handleCiLink } from './ciLink.mjs';
+import { backgroundRequest } from './background.mjs';
+import { authorize, handleCiLink } from './ciLink.mjs';
 
 const {
   handleCiMcpMessage,
@@ -131,6 +132,10 @@ export default {
   async fetch(request, env = {}) {
     const pathname = new URL(request.url).pathname;
 
+    if (pathname.startsWith('/ci/background/')) {
+      try { return await backgroundRequest(request, env, authorize); }
+      catch { return Response.json({ error: 'queue_unavailable' }, { status: 503 }); }
+    }
     if (pathname === '/ci' || pathname === '/ci/') {
       try {
         return await handleCiLink(

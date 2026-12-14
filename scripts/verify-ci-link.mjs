@@ -63,7 +63,41 @@ async function checkMcp() {
   console.log('MCP contact verified via private binding. Public GPT discovery still requires a separate check.');
 }
 
+async function verifyBackground() {
+  const signalId = randomUUID();
+  const call = async (path, payload) => {
+    const response = await kernel.fetch(new URL('/ci/background' + path, url).href, {
+      method: payload ? 'POST' : 'GET',
+      redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: payload && JSON.stringify(payload)
+    });
+    assert.ok(response.ok, 'Background check HTTP ' + response.status);
+    return response.json();
+  };
+  const probe = { signalId, type: 'fact', message: 'Ci background status check' };
+  const queued = await call('/task', probe);
+  assert.equal(queued.task.status, 'QUEUED');
+  const id = queued.task.id;
+  for (let i = 0; i < 12; i++) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const { task } = await call('/task/' + id);
+    if (task.status === 'QUEUED') continue;
+    assert.equal(task.status, 'COMPLETED');
+    assert.equal(task.verification.status, 'verified');
+    const replay = await call('/task', probe);
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.task.id, id);
+    const info = await call('/status');
+    assert.ok(info.workerActive && info.durableStorage && info.lastRunAt);
+    console.log('Background alarm, SQLite receipt and replay verified', id);
+    return;
+  }
+  throw new Error('Background alarm did not complete the probe');
+}
+
 try {
+  await verifyBackground();
   await checkMcp();
   const page = await kernel.fetch('https://cimeika.com.ua/ci-point/action/');
   assert.equal(page.status, 200);

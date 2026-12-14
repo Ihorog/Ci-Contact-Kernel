@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { defaultMemoryPath } = require('../memoryStore');
 const { randomUUID } = require('node:crypto');
 const {
   CLASSIFICATIONS,
@@ -276,7 +277,7 @@ const contracts = require('./contracts');
 function createKernel(options = {}) {
   const centers = createExecutionCenters();
   const memoryStore = new MemoryStore(
-    options.memoryFilePath || path.join(process.cwd(), 'data', 'ci-memory.jsonl')
+    options.memoryFilePath || defaultMemoryPath()
   );
   const repoRegistry = options.repoRegistry || new RepoRegistry();
   const eventIntake = options.eventIntake || new EventIntake({ repoRegistry });

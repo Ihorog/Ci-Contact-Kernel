@@ -150,7 +150,11 @@ Private tasks use separate SQLite objects under the existing
 Link callers should supply a stable top-level `signalId` for intent retries.
 The legacy public task API still uses isolate memory without `CI_MEMORY_KV`.
 Public state cannot recover private tasks. Losing the private binding blocks
-MCP writes. No change to the production write flag or secrets is required for
+MCP writes. Authenticated `ci_status` queries the existing SQLite process object
+without creating tables or changing records, and reports `durableStorage: true`
+only on a successful query, with `taskCountScope: private-mcp`. Public `ci_status`
+continues to describe only its public store. A failed private query returns an
+error instead of substituting public state. No change to the production write flag or secrets is required for
 public contact.
 
 ### Neuro API

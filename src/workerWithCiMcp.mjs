@@ -50,7 +50,7 @@ async function readJson(request, env) {
   }
 }
 
-async function handleCiMcp(request, env, neuro) {
+async function handleCiMcp(request, env, neuro, ownerAuthorized = false) {
   const origin = request.headers.get('origin');
   if (neuro === '/ci/neuro' && !env.CI_MCP_ALLOWED_ORIGINS
       && /^https:\/\/(?:[a-z0-9-]+\.)*cimeika\.com\.ua$/i.test(origin)) {
@@ -103,8 +103,23 @@ async function handleCiMcp(request, env, neuro) {
       headers,
       body: init.body,
     });
-    if (requestedUrl.pathname !== '/ci/status' && await ciMcpCore.canWrite(request.headers, env)) {
-      return processRequest(localRequest, env, 'mcp');
+    if (ownerAuthorized === true || await ciMcpCore.canWrite(request.headers, env)) {
+      if (requestedUrl.pathname !== '/ci/status') return processRequest(localRequest, env, 'mcp');
+      // Preserve public health fields, but report durability and count only
+      // from the authenticated MCP process store. Never fall back to public state.
+      try {
+        const privateResponse = await processRequest(localRequest, env, 'mcp');
+        if (!privateResponse.ok) return privateResponse;
+        const privateStatus = await privateResponse.json();
+        if (privateStatus.durableStorage !== true || privateStatus.taskCountScope !== 'private-mcp') {
+          return Response.json({ error: 'process_store_unavailable', durableStorage: false }, { status: 503 });
+        }
+        const publicResponse = await baseWorker.fetch(localRequest, env);
+        if (!publicResponse.ok) return publicResponse;
+        return Response.json({ ...await publicResponse.json(), ...privateStatus });
+      } catch {
+        return Response.json({ error: 'process_store_unavailable', durableStorage: false }, { status: 503 });
+      }
     }
     return baseWorker.fetch(localRequest, env);
   };
@@ -113,6 +128,7 @@ async function handleCiMcp(request, env, neuro) {
     message,
     headers: request.headers,
     env,
+    ownerAuthorized,
     fetchImpl: fetchControlPlane,
     baseUrl: originUrl.origin,
   });
@@ -126,6 +142,54 @@ async function handleCiMcp(request, env, neuro) {
     return new Response(null, { status: result.httpStatus || 202, headers: corsHeaders(request, env) });
   }
   return json(result.response, result.httpStatus || 200, request, env);
+}
+
+// CI-POINT-001: owner-only OAuth; a bounded, trusted JWKS fallback survives transport faults.
+let ciPrivateKeyCache = null;
+function ciParsePublicKeys(raw) {
+  if (typeof raw !== "string" || raw.length > 65536) throw Error("Invalid key set size");
+  const data = JSON.parse(raw);
+  if (!Array.isArray(data.keys) || !data.keys.length || data.keys.length > 10 ||
+     data.keys.some(k => k.kty !== "RSA" || (k.alg && k.alg !== "RS256") || !k.kid || !k.n || !k.e)) throw Error("Invalid RSA key set");
+  return JSON.stringify({keys:data.keys});
+}
+async function handleCiPrivateMcp(request, env) {
+  if (new URL(request.url).hostname !== "ciplus.cimeika.com.ua" ||
+      env.CI_PRIVATE_MCP_ENABLED !== "true" ||
+      env.CI_ACCESS_ISSUER !== "https://cimeika.cloudflareaccess.com" ||
+      !env.CI_ACCESS_AUD || !env.CI_KAZKAR_EMAIL || !env.CI_LINK_SNAPSHOTS) {
+    return json({error:"Private MCP unavailable"},503,request,env);
+  }
+  const assertion = request.headers.get("cf-access-jwt-assertion");
+  if (!assertion || assertion.length > 16384) return json({error:"Forbidden"},403,request,env);
+  let jwks = ciPrivateKeyCache;
+  if (!jwks || jwks.expires <= Date.now()) {
+    let refresh = "network";
+    try {
+      const res = await fetch(env.CI_ACCESS_ISSUER + "/cdn-cgi/access/certs", {redirect:"error", headers:{accept:"application/json"}});
+      refresh = "http_" + res.status;
+      if (!res.ok) throw Error("Key retrieval failed");
+      refresh = "invalid_key_set";
+      const value = ciParsePublicKeys(await res.text());
+      jwks = {value,expires:Date.now()+300000,source:"live",refresh:"ok"};
+    } catch {
+      const until = Date.parse(env.CI_ACCESS_JWKS_VALID_UNTIL || "");
+      try {
+        if (!Number.isFinite(until) || until <= Date.now()) throw Error("Pinned set expired");
+        const value = ciParsePublicKeys(env.CI_ACCESS_JWKS);
+        jwks = {value,expires:Math.min(Date.now()+300000,until),source:"pinned",refresh};
+      } catch {
+        return json({error:"Private authorization unavailable"},503,request,env);
+      }
+      console.warn("ci_private_jwks_refresh",refresh);
+    }
+    ciPrivateKeyCache = jwks;
+  }
+  if (!await isKazkar(request,{...env,CI_ACCESS_JWKS:jwks.value})) return json({error:"Forbidden"},403,request,env);
+  if (request.method === "GET" && (request.headers.get("accept") || "").includes("text/html")) {
+    return json({status:"ok",role:"owner",private_mcp:"available",key_source:jwks.source,key_refresh:jwks.refresh,public_write:false,timestamp:new Date().toISOString()},200,request,env);
+  }
+  return handleCiMcp(request, env, null, true);
 }
 
 export default {
@@ -149,6 +213,7 @@ export default {
       }
     }
 
+    if (pathname === '/mcp/ci/private') return handleCiPrivateMcp(request, env);
     const neuro = pathname === '/ci/neuro' || pathname === '/ci/neuro/admin';
     if (neuro || pathname === '/mcp/ci' || pathname === '/mcp/ci/') {
       try {

@@ -23,6 +23,19 @@ export function pruneProcesses(storage) {
 export async function handleProcesses(request, storage) {
   const { pathname, searchParams } = new URL(request.url);
   const sql = storage.sql;
+  // A status read must interrogate the existing SQLite store without creating
+  // tables, pruning records, scheduling alarms or disclosing task contents.
+  if (pathname === '/ci/status' && request.method === 'GET') {
+    try {
+      const hasTable = sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='processes'").toArray().length > 0;
+      const taskCount = hasTable
+        ? Number(sql.exec('SELECT count(*) AS count FROM processes WHERE expires > ?', Date.now()).one().count)
+        : 0;
+      return reply({ storage: 'cloudflare-durable-object-sqlite', durableStorage: true, taskCountScope: 'private-mcp', taskCount });
+    } catch {
+      return reply({ error: 'process_store_unavailable', durableStorage: false }, 503);
+    }
+  }
   sql.exec('CREATE TABLE IF NOT EXISTS processes (id TEXT PRIMARY KEY, replay TEXT UNIQUE, input TEXT, task TEXT, expires INTEGER)');
   sql.exec('CREATE INDEX IF NOT EXISTS process_expiry ON processes(expires)');
   const next = pruneProcesses(storage);

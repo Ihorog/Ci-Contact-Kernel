@@ -2,7 +2,6 @@ package ua.cimeika.cipoint;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
@@ -12,21 +11,18 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** Offline phone fixture for the PR web document. The overlay, journal and web return are the app's. */
+/** Offline operator. Synthetic fixture is opt-in for the existing emulator test only. */
 public final class CiFieldLauncher extends Activity {
-    private static final int OVERLAY = 1;
-
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        if (Settings.canDrawOverlays(this)) startCheck();
-        else if (saved == null) startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + getPackageName())), OVERLAY);
-    }
-
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request == OVERLAY && Settings.canDrawOverlays(this)) startCheck();
-        else finish();
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Ci · чинний доступ поверх екрана відсутній", Toast.LENGTH_LONG).show();
+            finish();
+        } else if (getIntent().getBooleanExtra("ci_test_fixture", false)) startCheck();
+        else {
+            startForegroundService(new Intent(this, CiOverlayService.class).setAction(CiOverlayService.ACTION_SHOW));
+            finish();
+        }
     }
 
     private void startCheck() {

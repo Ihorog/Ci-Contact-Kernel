@@ -8,7 +8,7 @@
     <application>
         <activity android:name=".MainActivity" android:enabled="false" />
         <activity android:name=".CiFieldLauncher" android:exported="true"
-            android:excludeFromRecents="true" android:label="Ci · Перевірка">
+            android:excludeFromRecents="true" android:label="Ci · Локально">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

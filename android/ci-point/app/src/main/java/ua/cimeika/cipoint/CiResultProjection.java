@@ -115,6 +115,29 @@ final class CiResultProjection {
         return !cards.isEmpty();
     }
 
+    // Never convert an ellipsized, clipped, replaced or not-yet-laid-out
+    // approval projection into consent. The existing review dialog is the fallback.
+    boolean isFullyVisibleText(String expected) {
+        if (expected == null || expected.isEmpty() || cards.size() != 1) return false;
+        TextView card = cards.get(0);
+        if (!expected.equals(card.getText().toString()) || !card.isShown()
+                || card.getWindowVisibility() != View.VISIBLE || card.getAlpha() < 0.99f) return false;
+        android.graphics.Rect visible = new android.graphics.Rect();
+        if (!card.getGlobalVisibleRect(visible) || visible.width() != card.getWidth()
+                || visible.height() != card.getHeight()) return false;
+        android.text.Layout layout = card.getLayout();
+        if (layout == null || layout.getLineCount() == 0
+                || layout.getLineCount() > card.getMaxLines()) return false;
+        int last = layout.getLineCount() - 1;
+        if (layout.getLineEnd(last) < expected.length()
+                || layout.getLineBottom(last) > card.getHeight()
+                    - card.getCompoundPaddingTop() - card.getCompoundPaddingBottom()) return false;
+        for (int i = 0; i <= last; i++) {
+            if (layout.getEllipsisCount(i) != 0) return false;
+        }
+        return true;
+    }
+
     private void addCard(String text, int index, int totalCount, int screenWidth, int screenHeight) {
         TextView card = new TextView(context);
         card.setText(text);

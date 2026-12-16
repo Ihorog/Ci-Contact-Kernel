@@ -146,6 +146,10 @@ jobs:
           "$build_tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/ci-field-permissions"
           if grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/ci-field-permissions"; then exit 1; fi
           sha256sum public/ci-point/action/index.html "$apk"
+          "$build_tools/aapt" dump badging "$apk" | head -1 | tee "$RUNNER_TEMP/ci-field-badging"
+          grep -F "versionCode='21'" "$RUNNER_TEMP/ci-field-badging"
+          grep -F "versionName='0.9.2-local'" "$RUNNER_TEMP/ci-field-badging"
+          sha256sum "$apk" > android/ci-point/app/build/outputs/apk/field/app-field.apk.sha256
 
       - uses: supabase/setup-cli@v1
         with:
@@ -222,7 +226,19 @@ jobs:
           [[ "$badging" == *"versionCode='19'"* ]]
           [[ "$badging" == *"versionName='0.9.0'"* ]]
 
+      - name: Upload isolated local Ci Point APK
+        if: github.event_name == 'pull_request' && github.head_ref == 'ci-point-local-092'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-point-local-0.9.2-apk
+          retention-days: 1
+          path: |
+            android/ci-point/app/build/outputs/apk/field/app-field.apk
+            android/ci-point/app/build/outputs/apk/field/app-field.apk.sha256
+          if-no-files-found: error
+
       - name: Upload signed phone APK
+        if: github.event_name != 'pull_request' || github.head_ref != 'ci-point-local-092'
         uses: actions/upload-artifact@v7
         with:
           name: ci-point-release-apk

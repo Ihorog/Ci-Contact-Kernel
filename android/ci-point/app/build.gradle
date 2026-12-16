@@ -55,6 +55,7 @@ android {
         buildConfigField 'String', 'CI_CLOUD_SIGNAL_URL',
                 quoteBuildConfig(ciCloudSignalUrl)
         buildConfigField 'boolean', 'CI_SYNTHETIC_TEST', 'false'
+        buildConfigField 'boolean', 'CI_LOCAL_ONLY', 'false'
         buildConfigField 'String', 'CI_WEB_ORIGIN', '"https://cimeika.com.ua"'
     }
 
@@ -90,7 +91,8 @@ android {
             initWith debug
             applicationIdSuffix '.field'
             debuggable false
-            manifestPlaceholders = [ciAppLabel: 'Ci · Перевірка']
+            manifestPlaceholders = [ciAppLabel: 'Ci · Локально']
+            buildConfigField 'boolean', 'CI_LOCAL_ONLY', 'true'
             buildConfigField 'String', 'CI_WEB_ORIGIN', '"https://appassets.androidplatform.net"'
             buildConfigField 'String', 'CI_OPERATOR_BASE_URL', '""'
             buildConfigField 'String', 'CI_OPERATOR_HEALTH_URL', '""'
@@ -118,6 +120,16 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// Only the isolated, offline field build gets a candidate version.
+androidComponents {
+    onVariants(selector().withBuildType("field")) { variant ->
+        variant.outputs.each { output ->
+            output.versionCode.set(21)
+            output.versionName.set("0.9.2-local")
+        }
     }
 }
 

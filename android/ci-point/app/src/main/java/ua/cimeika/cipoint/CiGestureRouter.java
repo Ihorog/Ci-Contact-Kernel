@@ -2,9 +2,10 @@ package ua.cimeika.cipoint;
 
 /**
  * Owner-accepted Ci Point gesture canon (manifest amendment 1.7, CI-DEP-009/010).
- * One tap unfolds or selects and never executes. Two taps show or hide the
+ * One tap unfolds or selects; in an already visible CONFIRM state it may
+ * submit one bound owner approval, without directly executing. Two taps show or hide the
  * clock. Three taps open Cimeika, falling back to the Ci GPT link. Hold starts
- * voice. Swipes rotate the honeycomb and never authorize. Drag still docks.
+ * voice. Point swipes scroll the current screen; swipes never authorize. Drag still docks.
  */
 final class CiGestureRouter {
     static final int SWIPE_MIN_DP = 24;
@@ -58,6 +59,15 @@ final class CiGestureRouter {
         return new Decision("tap", "");
     }
 
+    /** Screen grows right/down; the viewport moves opposite the finger. */
+    static String scrollDirection(String fingerDirection) {
+        if ("up".equals(fingerDirection)) return "down";
+        if ("down".equals(fingerDirection)) return "up";
+        if ("left".equals(fingerDirection)) return "right";
+        if ("right".equals(fingerDirection)) return "left";
+        return "";
+    }
+
     static String tapMeaning(int count) {
         if (count == 1) return "unfold";
         if (count == 2) return "clock";
@@ -65,7 +75,7 @@ final class CiGestureRouter {
         return "none";
     }
 
-    /** A single tap never executes. Confirmation is a separate control. */
+    /** Generic gestures never grant authority. Visible approval is gated separately by CiOverlayPhase. */
     static boolean authorizes(int tapCount, boolean verifiedLinked) {
         return tapCount == 1 && verifiedLinked && CiHoneycomb.tapExecutes();
     }

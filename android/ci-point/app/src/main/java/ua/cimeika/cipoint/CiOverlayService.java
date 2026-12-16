@@ -54,6 +54,8 @@ public final class CiOverlayService extends Service {
 
     private WindowManager windowManager;
     private View activePoint;
+    private CiLocalPointer localPointer;
+    private final CiPointerMotion.TouchSession touchSession = new CiPointerMotion.TouchSession();
     private ImageView ciLogo;
     private WindowManager.LayoutParams pointParams;
     private WindowManager.LayoutParams logoParams;
@@ -112,6 +114,9 @@ public final class CiOverlayService extends Service {
     }
 
     private String approvalAtDown = "";
+    private org.json.JSONObject approvalBindingAtDown;
+    private String approvalIntentAtDown = "";
+    private boolean approvalFullyVisibleAtDown;
     private org.json.JSONObject updateAtDown;
     private org.json.JSONObject deferredBinding;
     private long deferredGeneration;
@@ -123,19 +128,53 @@ public final class CiOverlayService extends Service {
     }
 
     private void clickContext() {
-        if (visibleApproval() && confirmOperationId.equals(approvalAtDown)) {
-            String operation = confirmOperationId;
-            confirmChoice(lastRuntimeBinding.optString("intent"), () -> {
-                if (!visibleApproval() || !operation.equals(confirmOperationId)) return;
-                confirmOperationId = "";
-                ciPhase = CiPhase.CONTEXT;
-                clickMessage("Перевіряю стан дії…");
-                resumeOwnerPoint(operation, true);
-            });
+        if (visibleApproval() || !approvalAtDown.isEmpty()) {
+            // An approval that appeared, disappeared, or changed during this
+            // gesture must not be applied to a different operation.
+            if (!visibleApproval() || approvalBindingAtDown != lastRuntimeBinding
+                    || !confirmOperationId.equals(approvalAtDown)) return;
+            final String operation = confirmOperationId;
+            final org.json.JSONObject binding = lastRuntimeBinding;
+            final String intent = binding.optString("intent").trim();
+            if (intent.isEmpty() || !intent.equals(approvalIntentAtDown)) return;
+
+            boolean fullNow = resultProjection.isFullyVisibleText(
+                    CiOverlayPhase.approvalPrompt(intent));
+            if (CiOverlayPhase.singleClickApproves(1, binding == approvalBindingAtDown,
+                    approvalAtDown, operation, binding.optString("state"),
+                    approvalIntentAtDown, intent, approvalFullyVisibleAtDown, fullNow)) {
+                approveVisibleOperation(operation, binding, intent);
+            } else {
+                // Preserve the established explicit review if the complete
+                // operation was not readable before/through the tap.
+                confirmChoice(intent, () -> approveVisibleOperation(operation, binding, intent));
+            }
             return;
         }
-        if (folded) unfold();
-        else fold("logo");
+        boolean hasContext = (contextHalo != null && contextHalo.isVisible())
+                || (resultProjection != null && resultProjection.isVisible())
+                || clickInFlight >= 0 || ciPhase != CiPhase.PASSIVE;
+        if (CiOverlayPhase.foldOnClick(folded, hasContext)) {
+            fold("logo");
+        } else {
+            unfold();
+        }
+    }
+
+    private void approveVisibleOperation(String operation, org.json.JSONObject binding, String intent) {
+        if (!visibleApproval() || binding != lastRuntimeBinding
+                || !operation.equals(confirmOperationId)
+                || !intent.equals(binding.optString("intent").trim())) return;
+        // Consume this local UI decision once; the existing owner session,
+        // server policy, operation identity and verification remain authoritative.
+        confirmOperationId = "";
+        approvalAtDown = "";
+        approvalBindingAtDown = null;
+        approvalIntentAtDown = "";
+        approvalFullyVisibleAtDown = false;
+        ciPhase = CiPhase.CONTEXT;
+        clickMessage("Перевіряю стан дії…");
+        resumeOwnerPoint(operation, true);
     }
 
     private void projectClick(org.json.JSONObject payload) {
@@ -216,6 +255,7 @@ public final class CiOverlayService extends Service {
 
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         handler = new Handler(Looper.getMainLooper());
+        localPointer = new CiLocalPointer(this, windowManager, handler);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         resultProjection = new CiResultProjection(this, windowManager);
         contextProvider = new CiContextClient(this);
@@ -317,8 +357,17 @@ public final class CiOverlayService extends Service {
         return null;
     }
 
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (localPointer != null && localPointer.active()) {
+            localPointer.close();
+            if (touchSession.claimed()) touchSession.swallow();
+        }
+    }
+
     @Override
     public void onDestroy() {
+        if (localPointer != null) localPointer.close();
         if (inputDialog != null) inputDialog.dismiss();
         cancelLongPress();
         cancelPassiveBreath();
@@ -365,6 +414,10 @@ public final class CiOverlayService extends Service {
         activePoint = new View(this);
         activePoint.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         activePoint.setContentDescription("Сі — активна точка");
+        activePoint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        // Expose the existing point to Android's normal accessibility Select.
+        // The non-focusable overlay does not intercept text or global keys.
+        activePoint.setOnClickListener(this::onStandardPointClick);
         activePoint.setOnTouchListener(this::onPointTouch);
 
         pointParams = overlayParams(pointSize, pointSize, x, y,
@@ -407,14 +460,88 @@ public final class CiOverlayService extends Service {
         return params;
     }
 
+    private void captureClickContext() {
+        approvalAtDown = visibleApproval() ? confirmOperationId : "";
+        approvalBindingAtDown = approvalAtDown.isEmpty() ? null : lastRuntimeBinding;
+        approvalIntentAtDown = approvalBindingAtDown == null ? ""
+                : approvalBindingAtDown.optString("intent").trim();
+        approvalFullyVisibleAtDown = !approvalIntentAtDown.isEmpty()
+                && resultProjection != null && resultProjection.isFullyVisibleText(
+                        CiOverlayPhase.approvalPrompt(approvalIntentAtDown));
+        updateAtDown = pendingUpdate;
+    }
+
+    private void onStandardPointClick(View view) {
+        if (view != activePoint || !view.isShown() || dragging || longPressTriggered
+                || overlayState == OverlayState.MOVE || tapCount != 0 || pendingTapCommit != null
+                || touchSession.claimed()
+                || (inputDialog != null && inputDialog.isShowing())) return;
+        interactionGeneration++;
+        if (localPointer != null && localPointer.active()) {
+            if (pointerModeAllowed()) localPointer.select();
+            else localPointer.close();
+            return;
+        }
+        captureClickContext();
+        // One platform-selected click, same dispatcher as a single touch.
+        // No key listener, service, extra permission or direct execution.
+        commitTaps(1);
+    }
+
+    private boolean pointerModeAllowed() {
+        return folded && overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE
+                && !visibleApproval() && (inputDialog == null || !inputDialog.isShowing())
+                && (contextHalo == null || !contextHalo.isVisible())
+                && (resultProjection == null || !resultProjection.isVisible());
+    }
+
     private boolean onPointTouch(View view, MotionEvent event) {
+        int action = event.getActionMasked();
+        boolean terminal = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL;
+        if (action == MotionEvent.ACTION_DOWN)
+            touchSession.begin(localPointer != null && localPointer.active());
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (!touchSession.claimed()) return true;
+            // A two-finger chord only changes a navigation mode. It can never
+            // leak a trailing UP into an ordinary tap or approval.
+            if (!touchSession.swallowing()) {
+                touchSession.swallow();
+                interactionGeneration++;
+                cancelPendingTapActivation();
+                cancelLongPress();
+                if (localPointer != null) localPointer.cancelGesture();
+                if (overlayState == OverlayState.MOVE || dragging) finishMove();
+                dragging = false;
+                longPressTriggered = false;
+                if (event.getPointerCount() == 2 && pointerModeAllowed() && localPointer != null)
+                    localPointer.cycle();
+            }
+            return true;
+        }
+        if (touchSession.swallowing()) {
+            if (terminal) touchSession.end();
+            return true;
+        }
+        if (touchSession.pointerOwned()) {
+            // Never dispatch the tail of a pointer gesture to the ordinary
+            // click/approval router if accessibility is revoked mid-gesture.
+            if (localPointer != null && localPointer.active() && pointerModeAllowed()) {
+                localPointer.touch(event);
+            } else {
+                if (localPointer != null) localPointer.close();
+                touchSession.swallow();
+            }
+            if (terminal) touchSession.end();
+            return true;
+        }
+        // A stray UP/CANCEL with no DOWN cannot become a normal click.
+        if (!touchSession.claimed()) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 interactionGeneration++;
                 if (inputDialog != null && inputDialog.isShowing()) inputDialog.dismiss();
                 if (pendingTapCommit != null) handler.removeCallbacks(pendingTapCommit);
-                approvalAtDown = visibleApproval() ? confirmOperationId : "";
-                updateAtDown = pendingUpdate;
+                captureClickContext();
                 if (swipeVisuals != null) swipeVisuals.clear();
                 downRawX = event.getRawX();
                 downRawY = event.getRawY();
@@ -455,14 +582,18 @@ public final class CiOverlayService extends Service {
                 return true;
 
             case MotionEvent.ACTION_UP:
+                touchSession.end();
                 cancelLongPress();
                 finishPointGesture(event);
                 return true;
 
             case MotionEvent.ACTION_CANCEL:
+                touchSession.end();
                 cancelPendingTapActivation();
                 cancelLongPress();
                 if (overlayState == OverlayState.MOVE || dragging) finishMove();
+                dragging = false;
+                longPressTriggered = false;
                 return true;
 
             default:
@@ -643,6 +774,10 @@ public final class CiOverlayService extends Service {
     }
 
     private void openCimeika() {
+        if (BuildConfig.CI_LOCAL_ONLY) {
+            android.widget.Toast.makeText(this, "Ci · локальний режим", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
         android.util.Log.i("CiPointGesture", "tap cimeika");
         try {
             Intent space = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(BuildConfig.CI_WEB_ORIGIN));
@@ -715,6 +850,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("version", update.optString("version", ""));
         event.putExtra("sha256", update.optString("sha256", ""));
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
 
         if (ciLogo != null && overlayState == OverlayState.PASSIVE && ciPhase == CiPhase.PASSIVE) {
@@ -745,6 +881,7 @@ public final class CiOverlayService extends Service {
                 evidence == null ? "{}" : evidence.toString()
         );
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
 
         if ("update_installed".equals(state)) {
@@ -907,6 +1044,10 @@ public final class CiOverlayService extends Service {
     }
 
     private void setState(OverlayState next) {
+        if (next != OverlayState.PASSIVE && localPointer != null) {
+            if (localPointer.active() && touchSession.claimed()) touchSession.swallow();
+            localPointer.close();
+        }
         overlayState = next;
         if (deferredBinding != null && CiOverlayPhase.acceptsRuntimeReadback(next.name())) {
             org.json.JSONObject saved = deferredBinding;
@@ -964,13 +1105,12 @@ public final class CiOverlayService extends Service {
     }
 
     private void animateSwipe(float dx, float dy, long duration) {
-        final long gestureGeneration = interactionGeneration;
-        String direction = Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "down" : "up");
+        String direction = Math.abs(dx) >= Math.abs(dy)
+                ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "down" : "up");
         cancelPendingTapActivation();
         if (overlayState == OverlayState.HIDDEN) {
             boolean inward = ("left".equals(dockSide) && "right".equals(direction))
                     || ("right".equals(dockSide) && "left".equals(direction));
-            emitGesture(dx, dy, duration, direction);
             if (inward) revealFromHidden(false);
             return;
         }
@@ -979,42 +1119,27 @@ public final class CiOverlayService extends Service {
                     || ("right".equals(dockSide) && "right".equals(direction));
             boolean inward = ("left".equals(dockSide) && "right".equals(direction))
                     || ("right".equals(dockSide) && "left".equals(direction));
-            if (outward) { emitGesture(dx, dy, duration, direction); pulseThenHide(); return; }
-            if (inward) { emitGesture(dx, dy, duration, direction); undock(false); return; }
+            if (outward) { pulseThenHide(); return; }
+            if (inward) { undock(false); return; }
         }
-
-        boolean haloVisible = contextHalo != null && contextHalo.isVisible();
-        CiGestureRouter.Command command = gestureRouter != null
-                ? gestureRouter.routeOverlaySwipe(direction, haloVisible)
-                : CiGestureRouter.Command.RESERVED;
-        String semantic = semanticForSwipeCommand(command, direction);
-        android.util.Log.i("CiPointGesture", "swipe " + direction + " " + semantic);
-        rotateHoneycomb(direction, semantic);
-        emitGesture(dx, dy, duration, direction, semantic);
-
-        OverlayState returnState = stableStateFromPrefs();
-        setState(OverlayState.PULSE);
-        animateSwipeLogo(direction, returnState);
-
-        if (command == CiGestureRouter.Command.RESERVED || CiGestureRouter.swipeAuthorizes(command)) return;
-        stopVoiceContact();
-        String gesture = CiGestureRouter.contextGesture(command);
-        DisplayMetrics metrics = new DisplayMetrics();
-        windowManager.getDefaultDisplay().getRealMetrics(metrics);
-        if (swipeVisuals != null && pointParams != null) {
-            swipeVisuals.showContext(
-                    pointParams.x, pointParams.y, pointSize,
-                    metrics.widthPixels, metrics.heightPixels,
-                    () -> {
-                        if (gestureGeneration == interactionGeneration
-                                && overlayState != OverlayState.HIDDEN) {
-                            requestContext(gesture, direction);
-                        }
-                    }
-            );
-        } else {
-            requestContext(gesture, direction);
-        }
+        // The visible point is a local, directional screen control. No context
+        // request, broadcast, navigation or approval is triggered by a swipe.
+        String viewportDirection = CiGestureRouter.scrollDirection(direction);
+        final long gestureGeneration = interactionGeneration;
+        // Run after the touch callback returns so Android can restore the
+        // foreground application's active accessibility window.
+        handler.post(() -> {
+            if (gestureGeneration != interactionGeneration || activePoint == null
+                    || overlayState == OverlayState.HIDDEN || overlayState == OverlayState.MOVE
+                    || (inputDialog != null && inputDialog.isShowing())) return;
+            boolean scrolled = CiScreenSense.scrollCurrentPage(this, viewportDirection);
+            android.util.Log.i("CiPointGesture", "screen_scroll " + viewportDirection
+                    + (scrolled ? " accepted" : " unavailable"));
+            if (scrolled && (overlayState == OverlayState.PASSIVE
+                    || overlayState == OverlayState.CONTEXT)) {
+                animateSwipeLogo(direction, overlayState);
+            }
+        });
     }
 
     private void animateSwipeLogo(String direction, OverlayState returnState) {
@@ -1105,6 +1230,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("direction", direction);
         event.putExtra("timestamp", System.currentTimeMillis());
         event.putExtra("source", "ci-overlay-v3");
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
     }
 
@@ -1117,6 +1243,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void performCiClick() {
+        if (BuildConfig.CI_LOCAL_ONLY) { showTypedContact(); return; }
         vibrate();
         invalidateContextRequests();
         clearContextHalo();
@@ -1131,6 +1258,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("timestamp", System.currentTimeMillis());
         event.putExtra("source", "ci-overlay-v5");
         event.putExtra("action", "voice-contact");
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             Intent onboarding = new Intent(this, MainActivity.class);
@@ -1171,6 +1299,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("semantic", semantic);
         event.putExtra("timestamp", System.currentTimeMillis());
         event.putExtra("source", "ci-active-point");
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
     }
 
@@ -1430,6 +1559,10 @@ public final class CiOverlayService extends Service {
             deferredGeneration = runtimePresentationGeneration;
             return;
         }
+        if (localPointer != null && localPointer.active()) {
+            localPointer.close();
+            if (touchSession.claimed()) touchSession.swallow();
+        }
         confirmOperationId = "";
         lastRuntimeBinding = binding;
         // An acknowledgement for this operation can arrive after its web selection.
@@ -1458,6 +1591,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("runtime_state", runtimeState);
         event.putExtra("verified", verified);
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
 
         if ("WAITING_APPROVAL".equals(runtimeState)) {
@@ -1475,7 +1609,7 @@ public final class CiOverlayService extends Service {
                 return;
             }
             clearContextHalo();
-            clickMessage("Натисніть Ci, щоб переглянути й підтвердити дію «" + intent + "»");
+            clickMessage(CiOverlayPhase.approvalPrompt(intent));
             ciPhase = CiPhase.CONFIRM;
             setState(OverlayState.CONTEXT);
             if (watchHalo != null && watchHalo.isVisible()) {
@@ -1628,6 +1762,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("action", "voice-transcript");
         event.putExtra("text", text);
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
         beginLiveContact(text);
     }
@@ -1646,6 +1781,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("action", action);
         event.putExtra("result", result.toString());
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
 
         showResultProjection(result);
@@ -1724,6 +1860,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("detail", detail);
         event.putExtra("result", result != null ? result.toString() : "{}");
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
     }
 
@@ -1794,6 +1931,7 @@ public final class CiOverlayService extends Service {
         event.putExtra("action", "error");
         event.putExtra("error", error);
         event.setPackage(getPackageName());
+        if (BuildConfig.CI_LOCAL_ONLY) event.setPackage(getPackageName());
         sendBroadcast(event);
         pulseError();
     }
@@ -1820,11 +1958,13 @@ public final class CiOverlayService extends Service {
     }
 
     private String launchCiGpt() {
+        if (BuildConfig.CI_LOCAL_ONLY) return "failed";
         if (externalAssistant == null) return "failed";
         return externalAssistant.open();
     }
 
     private void hideCi() {
+        if (localPointer != null) localPointer.close();
         fold("hide");
         if (pointParams == null || ciLogo == null) return;
         if (swipeVisuals != null) swipeVisuals.clear();
@@ -1850,6 +1990,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void detachCiViews() {
+        if (localPointer != null) localPointer.close();
         fold("detach");
         removeOverlay(honeycombView);
         honeycombView = null;
@@ -1954,6 +2095,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void unfold() {
+        if (localPointer != null) localPointer.close();
         folded = false;
         android.util.Log.i("CiPointGesture", "tap unfold");
         android.util.Log.i("CiPointFold", "unfolded");
@@ -1969,6 +2111,25 @@ public final class CiOverlayService extends Service {
         folded = true;
         cancelFoldIdle();
         if (honeycombView != null) honeycombView.setVisibility(View.GONE);
+        // A logo dismissal closes every transient projection, not only the board.
+        // Idle expiry must not silently dismiss an active approval.
+        if ("logo".equals(reason) || ("idle".equals(reason) && !visibleApproval())) {
+            interactionGeneration++;
+            invalidateContextRequests();
+            clickInFlight = -1;
+            deferredBinding = null;
+            confirmOperationId = "";
+            approvalAtDown = "";
+            approvalBindingAtDown = null;
+            approvalIntentAtDown = "";
+            approvalFullyVisibleAtDown = false;
+            if (swipeVisuals != null) swipeVisuals.clear();
+            clearContextHalo();
+            clearResultProjection();
+            ciPhase = CiPhase.PASSIVE;
+            if (overlayState != OverlayState.HIDDEN && overlayState != OverlayState.DOCKED
+                    && overlayState != OverlayState.MOVE) setState(stableStateFromPrefs());
+        }
         if (wasOpen && reason != null && !"detach".equals(reason)) {
             android.util.Log.i("CiPointGesture", "logo".equals(reason) ? "tap fold" : reason + " fold");
             android.util.Log.i("CiPointFold", "folded " + reason);

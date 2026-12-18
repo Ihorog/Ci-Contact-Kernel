@@ -44,6 +44,12 @@ class ResponsibilityGraph {
     this._pendingApprovals = new Map();
   }
 
+  // Explicit opt-in. Never expose this trusted, read-only adapter as HTTP.
+  monitorChanges(options) {
+    const { monitorChanges } = require('./neura');
+    return monitorChanges(this, options);
+  }
+
   // ── Registration ────────────────────────────────────────────────────────────
 
   registerUnit(fields = {}) {

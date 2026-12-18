@@ -67,7 +67,7 @@ class ControlPlaneObserver {
    * Updates the registry with the observed status.
    * Returns the observation result.
    */
-  async observeUnit(unitId) {
+  async observeUnit(unitId, request) {
     const unit = this._registry.get(unitId);
     if (!unit) {
       return { error: `Unit not found: ${unitId}` };
@@ -89,7 +89,7 @@ class ControlPlaneObserver {
 
     let result;
     try {
-      result = await adapter.observe(unit);
+      result = request ? await adapter.observe(structuredClone(unit), request) : await adapter.observe(unit);
     } catch (err) {
       result = {
         status: 'degraded',
@@ -99,6 +99,8 @@ class ControlPlaneObserver {
     }
 
     const obs = buildObservation(unitId, unit.provider, result.status || 'unknown', result.evidence || {}, result.version || null);
+    // A scoped caller validates the receipt before committing the observation.
+    if (request) return obs;
     this._observations.push(obs);
 
     this._registry.updateObserved(unitId, {

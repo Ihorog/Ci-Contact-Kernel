@@ -101,6 +101,18 @@ class ControlPlaneReconciler {
     this._dependencyGraph.get(fromId).set(toId, relationType);
   }
 
+  // Only explicit operational dependencies carry failures. Ownership, links
+  // and evidence references do not imply service availability.
+  dependencyPairs() {
+    const pairs = [];
+    for (const [consumer, edges] of this._dependencyGraph) {
+      for (const [dependency, relation] of edges) {
+        if (relation === 'depends_on') pairs.push([consumer, dependency]);
+      }
+    }
+    return pairs;
+  }
+
   /**
    * Run a full reconciliation cycle.
    * Returns a reconciliation report: { runId, timestamp, diffs[], plan[] }

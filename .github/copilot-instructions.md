@@ -57,7 +57,7 @@ Non-negotiable rules:
 
 Ci Point UX:
 Passive -> Context -> Confirm -> Result
-One tap unfolds the logo or selects a honeycomb cell and never executes. «Підтвердити» executes the selection. Two taps show or hide the clock. Three taps open Cimeika, with the Ci GPT link as fallback. Hold on the logo starts voice and does not hide the point. Swipes rotate the honeycomb and never authorize.
+One tap unfolds the logo or selects a honeycomb cell; only a fully visible, unchanged server CONFIRM may submit bound consent with one logo tap. Otherwise explicit «Підтвердити» review remains available. Gestures never directly execute or grant authority. Two taps show or hide the clock. Three taps open Cimeika, with the Ci GPT link as fallback. Hold on the logo starts voice and does not hide the point. Point swipes scroll in the local candidate; context-field swipes navigate the honeycomb. Neither authorizes.
 Do not turn Ci Point into a permanent launcher menu.
 
 Preferred specialist: ci-runtime.

@@ -18,16 +18,17 @@ Ci Runtime, not a set of pages or modules.
 Ci Point:
 Passive -> Context -> Confirm -> Result
 
-Gesture canon (personal Ci, contract 17, replaces amendment 1.7 tap-authorizes):
+Gesture canon (personal Ci, contract 17 + owner click clarification, CI-CONTOUR-001):
 - folded: only the Ci logo, state kept; one tap unfolds to the same place
 - unfolded: a glass honeycomb over the current screen; one tap on a cell only selects it
-- «Підтвердити» executes the selected cell; a single tap never executes
+- selecting a cell does not execute; explicit «Підтвердити» remains available for review
+- one logo tap in a fully visible CONFIRM state submits only the bound owner's consent; the same operation, binding and intent must be unchanged from touch-down through commit. Clipped approval requires explicit review. Server policy and evidence remain authoritative; no gesture directly executes
 - two taps -> show or hide the clock and field
 - three taps -> open Cimeika, falling back to the Ci GPT link until a page URL is set
 - hold on the logo -> voice entry; it does not hide the point
 - notification «Зупинити» fully disables the point
 - pinch, tap outside, Back, idle about 12 seconds, or a tap on the logo folds back
-- swipes rotate the honeycomb and never authorize:
+- point swipes scroll the current screen in the local candidate; context-field swipes navigate the honeycomb. Neither authorizes:
   - left -> parts and dependencies
   - right -> development and next steps
   - up -> what is established (Є)

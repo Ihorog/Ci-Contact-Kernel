@@ -117,6 +117,7 @@ public final class CiOverlayService extends Service {
     private org.json.JSONObject approvalBindingAtDown;
     private String approvalIntentAtDown = "";
     private boolean approvalFullyVisibleAtDown;
+    private boolean approvalGestureInvalid;
     private org.json.JSONObject updateAtDown;
     private org.json.JSONObject deferredBinding;
     private long deferredGeneration;
@@ -131,7 +132,7 @@ public final class CiOverlayService extends Service {
         if (visibleApproval() || !approvalAtDown.isEmpty()) {
             // An approval that appeared, disappeared, or changed during this
             // gesture must not be applied to a different operation.
-            if (!visibleApproval() || approvalBindingAtDown != lastRuntimeBinding
+            if (approvalGestureInvalid || !visibleApproval() || approvalBindingAtDown != lastRuntimeBinding
                     || !confirmOperationId.equals(approvalAtDown)) return;
             final String operation = confirmOperationId;
             final org.json.JSONObject binding = lastRuntimeBinding;
@@ -461,6 +462,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void captureClickContext() {
+        approvalGestureInvalid = false;
         approvalAtDown = visibleApproval() ? confirmOperationId : "";
         approvalBindingAtDown = approvalAtDown.isEmpty() ? null : lastRuntimeBinding;
         approvalIntentAtDown = approvalBindingAtDown == null ? ""
@@ -564,6 +566,7 @@ public final class CiOverlayService extends Service {
                 float moveDy = event.getRawY() - downRawY;
                 double moveDistance = Math.hypot(moveDx, moveDy);
                 float dragSlop = dp(CiGestureRouter.DRAG_SLOP_DP);
+                if (moveDistance >= dragSlop) approvalGestureInvalid = true;
                 if (overlayState == OverlayState.MOVE
                         || (longPressTriggered && moveDistance >= dragSlop)) {
                     if (overlayState != OverlayState.MOVE) {
@@ -741,7 +744,7 @@ public final class CiOverlayService extends Service {
     }
 
     private void commitTaps(int count) {
-        if (count >= 3) {
+        if (count == 3) {
             openCimeika();
             return;
         }
@@ -750,6 +753,7 @@ public final class CiOverlayService extends Service {
             android.util.Log.i("CiPointGesture", "tap clock");
             return;
         }
+        if (count != 1 || approvalGestureInvalid) return;
         if (overlayState == OverlayState.HIDDEN) {
             android.util.Log.i("CiPointGesture", "tap none");
             revealFromHidden(false);

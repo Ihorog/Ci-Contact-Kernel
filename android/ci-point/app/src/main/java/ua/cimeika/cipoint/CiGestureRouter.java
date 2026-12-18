@@ -71,7 +71,7 @@ final class CiGestureRouter {
     static String tapMeaning(int count) {
         if (count == 1) return "unfold";
         if (count == 2) return "clock";
-        if (count >= 3) return "cimeika";
+        if (count == 3) return "cimeika";
         return "none";
     }
 

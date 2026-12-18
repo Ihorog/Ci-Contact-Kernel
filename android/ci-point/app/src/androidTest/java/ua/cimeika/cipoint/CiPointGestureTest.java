@@ -41,6 +41,7 @@ public final class CiPointGestureTest {
         assertEquals("unfold", CiGestureRouter.tapMeaning(1));
         assertEquals("clock", CiGestureRouter.tapMeaning(2));
         assertEquals("cimeika", CiGestureRouter.tapMeaning(3));
+        assertEquals("none", CiGestureRouter.tapMeaning(4));
         assertFalse(CiGestureRouter.authorizes(1, true));
         assertFalse(CiHoneycomb.tapExecutes());
     }
@@ -182,6 +183,30 @@ public final class CiPointGestureTest {
         assertFalse(CiScreenSense.pointerPackageAllowed("com.google.android.permissioncontroller", own));
         assertFalse(CiScreenSense.pointerPackageAllowed("com.android.packageinstaller", own));
         assertFalse(CiScreenSense.pointerPackageAllowed("", own));
+    }
+
+    @Test public void oneClickApprovalMatrix() {
+        int cases = 0;
+        int accepted = 0;
+        String originalIntent = "read test metadata";
+        for (int taps = 0; taps <= 4; taps++)
+            for (boolean same : new boolean[]{false, true})
+                for (String id : new String[]{"a", "b", ""})
+                    for (String state : new String[]{"WAITING_APPROVAL", "COMPLETED"})
+                        for (String intent : new String[]{originalIntent, "different", ""})
+                            for (boolean before : new boolean[]{false, true})
+                                for (boolean after : new boolean[]{false, true}) {
+                                    boolean expected = taps == 1 && same && "a".equals(id)
+                                            && "WAITING_APPROVAL".equals(state)
+                                            && originalIntent.equals(intent) && before && after;
+                                    boolean actual = CiOverlayPhase.singleClickApproves(taps, same,
+                                            "a", id, state, originalIntent, intent, before, after);
+                                    assertEquals(expected, actual);
+                                    cases++;
+                                    if (actual) accepted++;
+                                }
+        assertEquals(720, cases);
+        assertEquals(1, accepted);
     }
 
     private CiGestureRouter.Decision classify(float dx, float dy, boolean held, boolean dragged) {

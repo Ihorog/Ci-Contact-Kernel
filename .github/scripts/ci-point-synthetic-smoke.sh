@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+python3 .github/scripts/ci-point-synthetic-replay.py
+
 APK=android/ci-point/app/build/outputs/apk/synthetic/app-synthetic.apk
 AAPT="$(find "${ANDROID_HOME}/build-tools" -name aapt -type f | sort | tail -1)"
 PACKAGE="$("$AAPT" dump badging "$APK" | sed -n "s/package: name='\([^']*\)'.*/\1/p" | head -1)"

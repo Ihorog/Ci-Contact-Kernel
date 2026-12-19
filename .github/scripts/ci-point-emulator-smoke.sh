@@ -118,10 +118,10 @@ adb shell input motionevent UP 8 "$Y"
 GESTURE_LOG=""
 for _ in $(seq 1 20); do
   GESTURE_LOG="$(adb logcat -d -s CiPointGesture:I)"
-  if [[ "$GESTURE_LOG" == *"swipe left context_parts"* \
-     && "$GESTURE_LOG" == *"swipe up context_established"* \
-     && "$GESTURE_LOG" == *"swipe down context_potential"* \
-     && "$GESTURE_LOG" == *"swipe right context_next"* \
+  if [[ "$GESTURE_LOG" == *"screen_scroll right"* \
+     && "$GESTURE_LOG" == *"screen_scroll down"* \
+     && "$GESTURE_LOG" == *"screen_scroll up"* \
+     && "$GESTURE_LOG" == *"screen_scroll left"* \
      && "$GESTURE_LOG" == *"hold conversation"* \
      && "$GESTURE_LOG" == *"tap clock"* \
      && "$GESTURE_LOG" == *"tap cimeika"* \
@@ -131,10 +131,10 @@ for _ in $(seq 1 20); do
   sleep 1
 done
 for expected in \
-  "swipe left context_parts" \
-  "swipe up context_established" \
-  "swipe down context_potential" \
-  "swipe right context_next" \
+  "screen_scroll right" \
+  "screen_scroll down" \
+  "screen_scroll up" \
+  "screen_scroll left" \
   "hold conversation" \
   "tap clock" \
   "tap cimeika" \

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,6 +10,7 @@ directory = Path(os.environ["CI_SYNTHETIC_DIR"])
 audio = directory / "ci-test.mp3"
 audio.write_bytes(b"ID3syntheticdata")
 receipt = directory / "receipt.json"
+signal = directory / "signal.json"
 card = {
     "id": "synthetic-mp3-metadata",
     "label": "Метадані тестового MP3",
@@ -46,7 +48,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(409)
                 return
             response = {"task": {"id": "receipt-" + key, "signalId": key, "idempotencyKey": key, "status": "QUEUED"}}
-            (directory / "signal.json").write_text(json.dumps(response))
+            # Preserve the existing signal route and stable identity on replay.
+            if not signal.exists() or json.loads(signal.read_text()) != response:
+                signal.write_text(json.dumps(response))
         elif self.path == "/ci/context":
             response = {"cards": [web_card if web_mode else card]}
         elif self.path == "/ci/action" and web_mode:
@@ -65,21 +69,48 @@ class Handler(BaseHTTPRequestHandler):
             }}
         elif self.path == "/ci/action":
             operation_id = body.get("operation_id", "")
-            if (receipt.exists() or not operation_id.startswith("ci-op-")
+            if (not operation_id.startswith("ci-op-")
                     or body.get("card", {}).get("id") != card["id"]):
                 self.send_error(409)
                 return
-            with audio.open("rb") as stream:
-                size = len(stream.read())
-            evidence = {
-                "operation_id": operation_id,
-                "name": audio.name,
-                "bytes": size,
-                "reads": 1,
-                "verified": True,
-                "source": "synthetic-local-executor",
-            }
-            receipt.write_text(json.dumps(evidence), encoding="utf-8")
+            if receipt.exists():
+                # Same causal operation: return immutable stored evidence.
+                # Never re-read the artifact or execute the action again.
+                try:
+                    evidence = json.loads(receipt.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    self.send_error(409)
+                    return
+                if (not isinstance(evidence, dict)
+                        or evidence.get("operation_id") != operation_id
+                        or evidence.get("verified") is not True
+                        or evidence.get("source") != "synthetic-local-executor"
+                        or evidence.get("name") != audio.name
+                        or type(evidence.get("bytes")) is not int
+                        or evidence["bytes"] < 0
+                        or evidence.get("reads") != 1
+                        or not isinstance(evidence.get("sha256"), str)
+                        or len(evidence["sha256"]) != 64
+                        or any(char not in "0123456789abcdef" for char in evidence["sha256"])):
+                    self.send_error(409)
+                    return
+                size = evidence["bytes"]
+            else:
+                # Android may post its registry signal asynchronously; the
+                # action's existing operation ID is the causal key.
+                with audio.open("rb") as stream:
+                    data = stream.read()
+                size = len(data)
+                evidence = {
+                    "operation_id": operation_id,
+                    "name": audio.name,
+                    "bytes": size,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "reads": 1,
+                    "verified": True,
+                    "source": "synthetic-local-executor",
+                }
+                receipt.write_text(json.dumps(evidence), encoding="utf-8")
             response = {"result": {
                 "action": "answer",
                 "answer": f"{audio.name} · {size} bytes",

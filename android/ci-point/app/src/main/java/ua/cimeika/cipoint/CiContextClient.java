@@ -659,6 +659,7 @@ final class CiContextClient implements CiContextProvider {
             String endpoint,
             JSONObject payload,
             String idempotencyKey) throws Exception {
+        if (BuildConfig.CI_LOCAL_ONLY) throw new java.io.IOException("local_only");
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(endpoint).openConnection();
         connection.setRequestMethod("POST");

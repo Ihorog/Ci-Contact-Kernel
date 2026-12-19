@@ -6,4 +6,6 @@ interface CiExternalAssistantAdapter {
     boolean isAvailable();
 
     String open();
+
+    String openVoice();
 }

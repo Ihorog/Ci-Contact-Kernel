@@ -309,7 +309,7 @@ async function executeTool({ name, args, writeAuthorized, fetchImpl, baseUrl }) 
   return null;
 }
 
-async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = globalThis.fetch, baseUrl }) {
+async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = globalThis.fetch, baseUrl, ownerAuthorized = false }) {
   const origin = validateOrigin(headers, env);
   if (!origin.ok) {
     return { httpStatus: 403, response: { error: 'Origin not allowed.' } };
@@ -358,7 +358,7 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
     return { httpStatus: 200, response: jsonRpcResult(id, {}) };
   }
 
-  const writeAuthorized = await canWrite(headers, env);
+  const writeAuthorized = ownerAuthorized === true || await canWrite(headers, env);
 
   if (method === 'tools/list') {
     return {

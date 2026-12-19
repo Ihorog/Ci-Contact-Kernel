@@ -64,7 +64,14 @@ test('CI-MCP-INDEPENDENCE-001 • isolated Worker, durable replay and privacy', 
   assert.equal(init.protocolVersion, '2025-11-25');
   assert.equal((await post('/mcp/ci', { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
   assert.deepEqual((await rpc('tools/list')).tools.map(x => x.name), ['ci_status', 'ci_state', 'ci_verify']);
-  assert.equal((await call('ci_status')).structuredContent.workerActive, true);
+  const publicHealth = (await call('ci_status')).structuredContent;
+  assert.equal(publicHealth.workerActive, true);
+  assert.equal(publicHealth.durableStorage, false);
+  assert.equal(publicHealth.taskCountScope, 'public-isolate');
+  const privateHealth = (await call('ci_status', {}, developer)).structuredContent;
+  assert.equal(privateHealth.durableStorage, true);
+  assert.equal(privateHealth.taskCountScope, 'private-mcp');
+  assert.equal(privateHealth.taskCount, 0);
   assert.equal((await call('ci_verify', { task_id: 'missing' })).isError, true);
   const signal = { signalId: 'op-1', message: 'private marker' };
   const resolve = () => call('ci_resolve', { signal }, developer);
@@ -84,6 +91,11 @@ test('CI-MCP-INDEPENDENCE-001 • isolated Worker, durable replay and privacy', 
 
   await mf.dispose();
   mf = start();
+  const restartedHealth = (await call('ci_status', {}, developer)).structuredContent;
+  assert.equal(restartedHealth.durableStorage, true);
+  assert.equal(restartedHealth.storage, 'cloudflare-durable-object-sqlite');
+  assert.equal(restartedHealth.taskCount, 1);
+  assert.equal((await call('ci_status')).structuredContent.taskCount, 0);
   assert.equal((await resolve()).structuredContent.replayed, true);
   const reordered = { message: signal.message, signalId: signal.signalId };
   assert.equal((await call('ci_resolve', { signal: reordered }, developer)).structuredContent.task.id, task.id);

@@ -27,6 +27,35 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class CiPointVoiceContactTest {
+    @Test public void voiceHandoffUsesOnlyThePublicVoiceLink() {
+        List<android.content.Intent> attempts = new ArrayList<>();
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Context isolated = new ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public void startActivity(android.content.Intent intent) {
+                attempts.add(intent);
+                if (intent.getPackage() != null && attempts.size() == 1)
+                    throw new android.content.ActivityNotFoundException();
+            }
+        };
+        ChatGptAndroidAdapter adapter = new ChatGptAndroidAdapter(isolated);
+        assertEquals("accepted_web", adapter.openVoice());
+        assertEquals(2, attempts.size());
+        assertEquals("accepted_app", adapter.openVoice());
+        assertEquals(3, attempts.size());
+        assertEquals("com.openai.chatgpt", attempts.get(2).getPackage());
+        assertEquals("com.openai.chatgpt", attempts.get(0).getPackage());
+        assertNull(attempts.get(1).getPackage());
+        for (android.content.Intent intent : attempts) {
+            assertEquals(android.content.Intent.ACTION_VIEW, intent.getAction());
+            assertEquals("https://chatgpt.com/?mode=voice", intent.getDataString());
+            assertNull(intent.getExtras());
+            assertNull(intent.getClipData());
+            assertTrue((intent.getFlags() & android.content.Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+            assertEquals(0, intent.getFlags() & android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        }
+    }
+
     @Test public void absentContactIsNotPresentedAsAnAnswer() throws Exception {
         JSONObject status = CiContactPresentation.status(CiContactPresentation.NO_LINK);
         assertEquals(CiContactPresentation.NO_LINK, status.getString("contact_status"));

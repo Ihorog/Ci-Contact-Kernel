@@ -278,6 +278,7 @@
     .file-label:hover { border-color: var(--accent); }
     #file-name { font-size: 0.8rem; color: var(--text-dim); }
 
+    #text-btn { min-width: 44px; min-height: 44px; font-size: 1.35rem; }
     /* voice */
     #voice-btn { position: relative; }
     #voice-btn.active { color: var(--critical); border-color: var(--critical); }
@@ -443,12 +444,9 @@
 <body>
   <main class="app" role="main">
 
-    <!-- Logo: single click = text contact, double click = voice contact -->
-    <button
-      id="ci-logo-btn"
-      aria-label="Ci+ — натисніть для текстового контакту, подвійний клік для голосового"
-      title="Одинарний клік — текстовий контакт · Подвійний клік — голосовий контакт"
-    >
+    <a id="ci-logo-btn" href="https://chatgpt.com/?mode=voice"
+       rel="noreferrer noopener" aria-label="Відкрити голосовий режим ChatGPT"
+       title="ChatGPT Live">
       <img
         id="ci-logo-img"
         src="/ci-mark-dark.png"
@@ -456,7 +454,8 @@
         onerror="this.hidden=true; document.getElementById('ci-logo-missing').hidden=false;"
       >
       <span id="ci-logo-missing" class="logo-missing" hidden>ci-mark-dark.png<br>не підключено</span>
-    </button>
+    </a>
+    <button type="button" id="text-btn" aria-label="Текстовий контакт" title="Написати Ci">⌨</button>
 
     <div id="state-badge" role="status" aria-live="polite">спокій</div>
 
@@ -501,7 +500,7 @@
       </div>
 
       <div class="row">
-        <button id="voice-btn" type="button" title="Голосовий контакт (або подвійний клік на логотип)">🎙 Голос</button>
+        <button id="voice-btn" type="button" title="Диктувати українською">🎙 Голос</button>
         <button class="primary" id="send-btn" type="button">Передати сигнал</button>
         <button id="close-btn" type="button">Закрити</button>
       </div>
@@ -705,21 +704,7 @@
       recognition.start();
     }
 
-    /* ── logo click/dblclick ── */
-    let clickTimer = null;
-
-    $('ci-logo-btn').addEventListener('click', () => {
-      if (clickTimer) {
-        clearTimeout(clickTimer);
-        clickTimer = null;
-        startVoice();
-      } else {
-        clickTimer = setTimeout(() => {
-          clickTimer = null;
-          openPanel();
-        }, 260);
-      }
-    });
+    $('text-btn').addEventListener('click', openPanel);
 
     /* ── panel ── */
     function openPanel() {

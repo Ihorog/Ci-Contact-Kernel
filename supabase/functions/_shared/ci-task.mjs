@@ -1,38 +1,15 @@
-const CLASSIFICATIONS = new Set([
-  "fact",
-  "intent",
-  "task",
-  "event",
-  "memory",
-  "service_action",
-  "device_action",
-  "repo_action",
-  "deploy_action",
-  "human_action",
-  "unknown",
-]);
-
 const ROUTES = {
   fact: { targetNode: "ci.memory.node", executionCenter: "memory" },
   memory: { targetNode: "ci.memory.node", executionCenter: "memory" },
-  repo_action: { targetNode: "ci.repo.node", executionCenter: "repo" },
-  service_action: { targetNode: "ci.service.node", executionCenter: "service" },
-  device_action: { targetNode: "ci.device.node", executionCenter: "device" },
-  deploy_action: { targetNode: "ci.device.node", executionCenter: "device" },
-  human_action: { targetNode: "ci.human.node", executionCenter: "human" },
+  repo_action: { targetNode: "ci.repo.node", executionCenter: "repo", permissionLevel: "L3_REPO_WRITE" },
+  service_action: { targetNode: "ci.service.node", executionCenter: "service", permissionLevel: "L4_EXTERNAL_API_WRITE" },
+  device_action: { targetNode: "ci.device.node", executionCenter: "device", permissionLevel: "L5_DEPLOY_OR_DEVICE_ACTION" },
+  deploy_action: { targetNode: "ci.device.node", executionCenter: "device", permissionLevel: "L5_DEPLOY_OR_DEVICE_ACTION" },
+  human_action: { targetNode: "ci.human.node", executionCenter: "human", permissionLevel: "L2_LOCAL_WRITE" },
   intent: { targetNode: "ci.ai.node", executionCenter: "ai" },
-  task: { targetNode: "ci.ai.node", executionCenter: "ai" },
+  task: { targetNode: "ci.ai.node", executionCenter: "ai", permissionLevel: "L1_DRAFT" },
   event: { targetNode: "ci.local.node", executionCenter: "local" },
   unknown: { targetNode: "ci.unknown.node", executionCenter: "local" },
-};
-
-const PERMISSION_LEVELS = {
-  deploy_action: "L5_DEPLOY_OR_DEVICE_ACTION",
-  device_action: "L5_DEPLOY_OR_DEVICE_ACTION",
-  service_action: "L4_EXTERNAL_API_WRITE",
-  repo_action: "L3_REPO_WRITE",
-  human_action: "L2_LOCAL_WRITE",
-  task: "L1_DRAFT",
 };
 
 const ELEVATED_PERMISSIONS = {
@@ -80,7 +57,7 @@ function signalText(payload) {
 
 function classify(payload) {
   const direct = String(payload.classification || payload.type || "").toLowerCase();
-  if (CLASSIFICATIONS.has(direct)) return direct;
+  if (Object.hasOwn(ROUTES, direct)) return direct;
 
   const text = signalText(payload);
   if (/\b(deploy|deployment|release)\b|депло|розгорн|реліз/.test(text)) return "deploy_action";
@@ -97,7 +74,7 @@ function classify(payload) {
 }
 
 function permissionFor(classification, payload) {
-  const level = payload.permissionLevel || PERMISSION_LEVELS[classification] || "L0_READ";
+  const level = payload.permissionLevel || ROUTES[classification]?.permissionLevel || "L0_READ";
   if (level === "L0_READ" || level === "L1_DRAFT") {
     return {
       level,

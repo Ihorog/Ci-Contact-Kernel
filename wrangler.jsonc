@@ -6,6 +6,13 @@
   "workers_dev": false,
   "preview_urls": false,
   "keep_vars": true,
+  "secrets": { "required": ["CI_LINK_TOKEN"] },
+  "version_metadata": { "binding": "CI_VERSION" },
+  "services": [
+    { "binding": "CI_REVIEW_ISSUER", "service": "ci-review-issuer" },
+    { "binding": "CI_REVIEW_WRITER", "service": "ci-review-writer" },
+    { "binding": "CI_REVIEW_READER", "service": "ci-review-reader" }
+  ],
   "routes": [
     {
       "pattern": "cimeika.com.ua/ci-point/action/",

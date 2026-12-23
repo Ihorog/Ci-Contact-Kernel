@@ -46,14 +46,16 @@ final class CiOwnerSession {
         this.transport = transport;
     }
 
-    static boolean enabled() { return CONTACT.equals(BuildConfig.CI_CLOUD_SIGNAL_URL); }
+    static boolean enabled() { return !BuildConfig.CI_LOCAL_ONLY && CONTACT.equals(BuildConfig.CI_CLOUD_SIGNAL_URL); }
 
     private static JSONObject post(String endpoint, JSONObject body, String token) throws Exception {
         if (!endpoint.startsWith(AUTH) && !CONTACT.equals(endpoint)) throw new IOException("invalid_contact_origin");
+        if (BuildConfig.CI_LOCAL_ONLY) throw new IOException("local_only");
         return send(new URL(endpoint), body, token, endpoint.startsWith(AUTH) ? BuildConfig.CI_AUTH_PUBLIC_KEY : "");
     }
 
     static JSONObject send(URL url, JSONObject body, String token, String apiKey) throws Exception {
+        if (BuildConfig.CI_LOCAL_ONLY) throw new IOException("local_only");
         HttpURLConnection c = (HttpURLConnection) url.openConnection();
         try {
             c.setInstanceFollowRedirects(false);

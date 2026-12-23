@@ -11,6 +11,11 @@ final class CiOverlayPhase {
         return "PASSIVE";
     }
 
+    // Even when the board was already folded, a visible context must close first.
+    static boolean foldOnClick(boolean boardFolded, boolean hasContext) {
+        return !boardFolded || hasContext;
+    }
+
     static boolean approvalMatches(
             String visibleOperationId,
             String bindingOperationId,
@@ -19,6 +24,29 @@ final class CiOverlayPhase {
                 && !visibleOperationId.isEmpty()
                 && visibleOperationId.equals(bindingOperationId)
                 && "WAITING_APPROVAL".equals(bindingState);
+    }
+
+    static String approvalPrompt(String intent) {
+        return "Натисніть Ci, щоб підтвердити дію «" + intent + "»";
+    }
+
+    // This is a UI consent event for the existing point.approve protocol, not
+    // a permission grant or a local execution path.
+    static boolean singleClickApproves(
+            int tapCount,
+            boolean sameBinding,
+            String operationAtDown,
+            String currentOperation,
+            String bindingState,
+            String intentAtDown,
+            String currentIntent,
+            boolean fullPromptAtDown,
+            boolean fullPromptNow) {
+        return tapCount == 1 && sameBinding
+                && approvalMatches(operationAtDown, currentOperation, bindingState)
+                && intentAtDown != null && !intentAtDown.trim().isEmpty()
+                && intentAtDown.equals(currentIntent)
+                && fullPromptAtDown && fullPromptNow;
     }
 
     static boolean acceptsRuntimeReadback(String overlayState) {

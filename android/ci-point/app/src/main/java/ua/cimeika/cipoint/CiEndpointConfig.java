@@ -19,6 +19,7 @@ final class CiEndpointConfig {
     private CiEndpointConfig() { }
 
     static List<String> candidates(Context context, String path) {
+        if (BuildConfig.CI_LOCAL_ONLY) return java.util.Collections.emptyList();
         LinkedHashSet<String> values = new LinkedHashSet<>();
         SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
 
@@ -30,6 +31,7 @@ final class CiEndpointConfig {
     }
 
     static void remember(Context context, String workingEndpoint) {
+        if (BuildConfig.CI_LOCAL_ONLY) return;
         String base = normalizedBase(workingEndpoint);
         if (base.isEmpty()) return;
 
@@ -41,11 +43,13 @@ final class CiEndpointConfig {
     }
 
     static long lastLiveAt(Context context) {
+        if (BuildConfig.CI_LOCAL_ONLY) return 0L;
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getLong(PREF_LAST_LIVE_AT, 0L);
     }
 
     static String lastLiveBase(Context context) {
+        if (BuildConfig.CI_LOCAL_ONLY) return "";
         String value = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString(PREF_AI_ENDPOINT, "");
         return normalizedBase(value == null ? "" : value);

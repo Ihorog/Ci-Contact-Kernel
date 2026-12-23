@@ -41,6 +41,7 @@ public final class CiPointGestureTest {
         assertEquals("unfold", CiGestureRouter.tapMeaning(1));
         assertEquals("clock", CiGestureRouter.tapMeaning(2));
         assertEquals("cimeika", CiGestureRouter.tapMeaning(3));
+        assertEquals("none", CiGestureRouter.tapMeaning(4));
         assertFalse(CiGestureRouter.authorizes(1, true));
         assertFalse(CiHoneycomb.tapExecutes());
     }
@@ -51,7 +52,7 @@ public final class CiPointGestureTest {
         assertEquals("left", slow.direction);
     }
 
-    @Test public void swipesOpenContextAndNeverAuthorize() {
+    @Test public void contextCardSwipesNeverAuthorize() {
         assertEquals(CiGestureRouter.Command.CONTEXT_PARTS, router.routeOverlaySwipe("left", false));
         assertEquals(CiGestureRouter.Command.CONTEXT_ESTABLISHED, router.routeOverlaySwipe("up", true));
         assertEquals(CiGestureRouter.Command.CONTEXT_POTENTIAL, router.routeOverlaySwipe("down", false));
@@ -64,6 +65,15 @@ public final class CiPointGestureTest {
             assertFalse(CiGestureRouter.swipeAuthorizes(command));
         }
         assertEquals(router.routeOverlaySwipe("left", false), router.routeCardSwipe("left"));
+    }
+
+    @Test public void pointSwipeScrollsViewportOppositeFinger() {
+        assertEquals("down", CiGestureRouter.scrollDirection("up"));
+        assertEquals("up", CiGestureRouter.scrollDirection("down"));
+        assertEquals("right", CiGestureRouter.scrollDirection("left"));
+        assertEquals("left", CiGestureRouter.scrollDirection("right"));
+        assertEquals("", CiGestureRouter.scrollDirection(""));
+        assertEquals("", CiGestureRouter.scrollDirection(null));
     }
 
     @Test public void dragDocksOnlyAtTheScreenEdge() {
@@ -86,6 +96,117 @@ public final class CiPointGestureTest {
         assertEquals("undock-then-resume", CiOverlayPhase.ownerReturnPlan("HIDDEN"));
         assertEquals("undock-then-resume", CiOverlayPhase.ownerReturnPlan("DOCKED"));
         assertEquals("resume", CiOverlayPhase.ownerReturnPlan("PASSIVE"));
+    }
+
+    @Test public void logoClosesContextEvenWhenBoardAlreadyFolded() {
+        assertTrue(CiOverlayPhase.foldOnClick(true, true));
+        assertTrue(CiOverlayPhase.foldOnClick(false, true));
+        assertTrue(CiOverlayPhase.foldOnClick(false, false));
+        assertFalse(CiOverlayPhase.foldOnClick(true, false));
+    }
+
+    @Test public void oneLogoClickRequiresSameCompleteVisibleApproval() {
+        String intent = "Перевірити стан Сі";
+        assertTrue(CiOverlayPhase.singleClickApproves(1, true, "a", "a",
+                "WAITING_APPROVAL", intent, intent, true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(2, true, "a", "a",
+                "WAITING_APPROVAL", intent, intent, true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, false, "a", "a",
+                "WAITING_APPROVAL", intent, intent, true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "a", "b",
+                "WAITING_APPROVAL", intent, intent, true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "a", "a",
+                "COMPLETED", intent, intent, true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "a", "a",
+                "WAITING_APPROVAL", intent, "Змінена дія", true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "a", "a",
+                "WAITING_APPROVAL", intent, intent, false, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "a", "a",
+                "WAITING_APPROVAL", intent, intent, true, false));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "", "",
+                "WAITING_APPROVAL", intent, intent, true, true));
+        assertFalse(CiOverlayPhase.singleClickApproves(1, true, "a", "a",
+                "WAITING_APPROVAL", " ", " ", true, true));
+    }
+
+    @Test public void pointerModesAndGeometryAreBounded() {
+        assertEquals(CiPointerMotion.Mode.MOUSE, CiPointerMotion.Mode.SCROLL.next());
+        assertEquals(CiPointerMotion.Mode.JOYSTICK, CiPointerMotion.Mode.MOUSE.next());
+        assertEquals(CiPointerMotion.Mode.SCROLL, CiPointerMotion.Mode.JOYSTICK.next());
+        CiPointerMotion motion = new CiPointerMotion(50f, 50f);
+        motion.mouse(10f, -20f, 100f, 100f);
+        assertEquals(67f, motion.x, .01f);
+        assertEquals(16f, motion.y, .01f);
+        motion.mouse(100f, -100f, 100f, 100f);
+        assertEquals(100f, motion.x, .01f);
+        assertEquals(0f, motion.y, .01f);
+        motion = new CiPointerMotion(50f, 50f);
+        motion.joystick(3f, 4f, 8f, 38f, 14f, 100f, 100f);
+        assertEquals(50f, motion.x, .01f);
+        assertEquals(50f, motion.y, .01f);
+        motion.joystick(38f, 0f, 8f, 38f, 14f, 100f, 100f);
+        assertEquals(64f, motion.x, .01f);
+        motion.joystick(-38f, 0f, 8f, 38f, 14f, 100f, 100f);
+        assertEquals(50f, motion.x, .01f);
+        assertTrue(CiPointerMotion.isTap(false, 100));
+        assertFalse(CiPointerMotion.isTap(true, 100));
+        assertFalse(CiPointerMotion.isTap(false, 420));
+        assertFalse(CiPointerMotion.isTap(false, -1));
+    }
+
+    @Test public void pointerSessionNeverFallsThroughAfterCancellation() {
+        CiPointerMotion.TouchSession session = new CiPointerMotion.TouchSession();
+        assertFalse(session.claimed());
+        session.begin(true);
+        assertTrue(session.pointerOwned());
+        // Loss of capability must consume the trailing UP, not make it a tap.
+        session.swallow();
+        assertTrue(session.swallowing());
+        assertFalse(session.pointerOwned());
+        session.end();
+        assertFalse(session.claimed());
+        session.begin(false);
+        assertTrue(session.claimed());
+        assertFalse(session.pointerOwned());
+        session.swallow();
+        assertTrue(session.swallowing());
+        session.end();
+        assertFalse(session.claimed());
+    }
+
+    @Test public void pointerCannotClickSensitiveSystemSurfaces() {
+        String own = "ua.cimeika.ci";
+        assertTrue(CiScreenSense.pointerPackageAllowed("com.termux", own));
+        assertFalse(CiScreenSense.pointerPackageAllowed(own, own));
+        assertFalse(CiScreenSense.pointerPackageAllowed("com.android.settings", own));
+        assertFalse(CiScreenSense.pointerPackageAllowed("com.android.systemui", own));
+        assertFalse(CiScreenSense.pointerPackageAllowed("com.google.android.permissioncontroller", own));
+        assertFalse(CiScreenSense.pointerPackageAllowed("com.android.packageinstaller", own));
+        assertFalse(CiScreenSense.pointerPackageAllowed("", own));
+    }
+
+    @Test public void oneClickApprovalMatrix() {
+        int cases = 0;
+        int accepted = 0;
+        String originalIntent = "read test metadata";
+        for (int taps = 0; taps <= 4; taps++)
+            for (boolean same : new boolean[]{false, true})
+                for (String id : new String[]{"a", "b", ""})
+                    for (String state : new String[]{"WAITING_APPROVAL", "COMPLETED"})
+                        for (String intent : new String[]{originalIntent, "different", ""})
+                            for (boolean before : new boolean[]{false, true})
+                                for (boolean after : new boolean[]{false, true}) {
+                                    boolean expected = taps == 1 && same && "a".equals(id)
+                                            && "WAITING_APPROVAL".equals(state)
+                                            && originalIntent.equals(intent) && before && after;
+                                    boolean actual = CiOverlayPhase.singleClickApproves(taps, same,
+                                            "a", id, state, originalIntent, intent, before, after);
+                                    assertEquals(expected, actual);
+                                    cases++;
+                                    if (actual) accepted++;
+                                }
+        assertEquals(720, cases);
+        assertEquals(1, accepted);
     }
 
     private CiGestureRouter.Decision classify(float dx, float dy, boolean held, boolean dragged) {

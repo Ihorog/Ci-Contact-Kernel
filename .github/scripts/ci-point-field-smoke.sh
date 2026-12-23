@@ -22,6 +22,17 @@ adb shell appops set "$PACKAGE" SYSTEM_ALERT_WINDOW allow
 adb logcat -c
 adb shell am start -W -n "$PACKAGE/ua.cimeika.cipoint.CiFieldLauncher"
 for _ in $(seq 1 20); do
+  SERVICE_DUMP="$(adb shell dumpsys activity services "$PACKAGE")"
+  [[ "$SERVICE_DUMP" == *"CiOverlayService"* ]] && break
+  sleep 1
+done
+[[ "$SERVICE_DUMP" == *"CiOverlayService"* ]]
+[[ "$(adb logcat -d -s CiPointField:I)" != *"prepared "* ]]
+echo "CI_FIELD_LOCAL_NO_FIXTURE=PASS"
+adb shell am force-stop "$PACKAGE"
+adb logcat -c
+adb shell am start -W -n "$PACKAGE/ua.cimeika.cipoint.CiFieldLauncher" --ez ci_test_fixture true
+for _ in $(seq 1 20); do
   ID="$(adb logcat -d -s CiPointField:I | sed -n 's/^.*prepared \(ci-op-[a-f0-9-]*\).*$/\1/p' | tail -1)"
   [[ -n "$ID" ]] && break
   sleep 1

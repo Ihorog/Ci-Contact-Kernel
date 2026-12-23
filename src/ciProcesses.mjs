@@ -54,7 +54,7 @@ export async function handleProcesses(request, storage, env = {}) {
     }
     const prior = sql.exec('SELECT input, task FROM processes WHERE replay = ?', key).toArray()[0];
     if (prior) return prior.input === input
-      ? reply({ task: JSON.parse(prior.task), replayed: true })
+      ? reply({ task: projectGithubReadback(JSON.parse(prior.task), env), replayed: true })
       : reply({ error: 'signalId conflict' }, 409);
 
     const expires = Date.now() + retention;

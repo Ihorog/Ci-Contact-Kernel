@@ -1,11 +1,9 @@
 // CI-DEP-015: independent read-only observation of the public AGENTS.md projection.
 // This source observation is not a provider delivery receipt or a node ACK.
-const API = 'https://api.github.com/repos/Ihorog/Ci-Contact-Kernel';
 const TTL = 60 * 60 * 1000;
 const sha40 = s => typeof s === 'string' && /^[a-f0-9]{40}$/.test(s);
 const sha64 = s => typeof s === 'string' && /^[a-f0-9]{64}$/.test(s);
 const token = s => typeof s === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(s);
-const hex = data => [...new Uint8Array(data)].map(x => x.toString(16).padStart(2, '0')).join('');
 function policyFor(task, env) {
   try {
     const p = typeof env.CI_DEP_015_GITHUB_POLICY === 'string' ? JSON.parse(env.CI_DEP_015_GITHUB_POLICY) : env.CI_DEP_015_GITHUB_POLICY;
@@ -18,63 +16,29 @@ function policyFor(task, env) {
   } catch { return null; }
 }
 export function isGithubReadbackAuthorized(task, env = {}) { return !!policyFor(task, env); }
-async function jsonGet(fetcher, url, signal) {
-  const response = await fetcher(url, { method: 'GET', redirect: 'error', signal,
-    headers: { 'accept': 'application/vnd.github+json', 'user-agent': 'Ci-Contact-Kernel-source-readback' } });
-  if (!response.ok) throw new Error(response.status === 403 || response.status === 429 ? 'github_rate_or_access_limited' : 'github_unavailable');
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error('github_invalid_response');
-  let n = 0, chunks = [];
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      n += value.byteLength;
-      if (n > 131072) throw new Error('github_response_oversize');
-      chunks.push(value);
-    }
-  } finally { await reader.cancel().catch(() => {}); }
-  const data = new Uint8Array(n); let offset = 0;
-  for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
-  return JSON.parse(new TextDecoder().decode(data));
-}
-async function observeFile(fetcher, ref, policy, signal) {
-  if (!sha40(ref)) throw new Error('github_invalid_ref');
-  const obj = await jsonGet(fetcher, API + '/contents/AGENTS.md?ref=' + ref, signal);
-  if (obj?.path !== 'AGENTS.md' || obj.type !== 'file' || obj.encoding !== 'base64' ||
-      !sha40(obj.sha) || typeof obj.content !== 'string' || !Number.isInteger(obj.size) ||
-      obj.size < 1 || obj.size > 65536) throw new Error('github_invalid_file');
-  const plain = atob(obj.content.replace(/\s/g, ''));
-  const bytes = Uint8Array.from(plain, c => c.charCodeAt(0));
-  if (bytes.byteLength !== obj.size) throw new Error('github_size_mismatch');
-  const prefix = new TextEncoder().encode('blob ' + bytes.byteLength + '\0');
-  const git = new Uint8Array(prefix.length + bytes.length); git.set(prefix); git.set(bytes, prefix.length);
-  const [blob, digest] = await Promise.all([crypto.subtle.digest('SHA-1', git), crypto.subtle.digest('SHA-256', bytes)]);
-  if (hex(blob) !== obj.sha || obj.sha !== policy.blob_sha || hex(digest) !== policy.content_sha256 ||
-      !new TextDecoder().decode(bytes).includes('§' + policy.revision)) throw new Error('github_revision_mismatch');
-  return { blob_sha: obj.sha, content_sha256: hex(digest) };
-}
 const allowedErrors = new Set(['github_rate_or_access_limited','github_unavailable','github_invalid_response','github_response_oversize',
-  'github_invalid_ref','github_invalid_file','github_size_mismatch','github_revision_mismatch']);
+  'github_invalid_ref','github_invalid_file','github_size_mismatch','github_revision_mismatch','reader_rate_limited','reader_unavailable','private reader not configured']);
 export async function runGithubReadback(task, env = {}, fetcher = globalThis.fetch, now = Date.now()) {
   const p = policyFor(task, env);
   if (!p) return task;
   const timestamp = new Date(now).toISOString();
   let observation;
   try {
-    // Fixed public GETs: no private operation ID, signal, credentials, or payload crosses contours.
-    const signal = AbortSignal.timeout(6000);
-    const ref = await jsonGet(fetcher, API + '/git/ref/heads/main', signal);
-    const head = ref?.object?.sha;
-    if (ref?.ref !== 'refs/heads/main' || ref.object.type !== 'commit' || !sha40(head)) throw new Error('github_invalid_ref');
-    const current = await observeFile(fetcher, head, p, signal);
-    if (head !== p.accepted_commit_sha) await observeFile(fetcher, p.accepted_commit_sha, p, signal);
-    observation = { state: 'verified_current', revision: p.revision, accepted_commit_sha: p.accepted_commit_sha,
-      observed_commit_sha: head, ...current, observed_at: timestamp, source: 'github_public_contents_api',
-      delivery_ack: false, node_application_ack: false };
+    // Only the existing private service binding. No unauthenticated fallback or credential transfer.
+    const reader=env.CI_REVIEW_READER;
+    if(typeof reader?.readCiAgents116!=='function')throw new Error('reader_unavailable');
+    const answer=await reader.readCiAgents116();
+    const head=answer?.head;
+    if(!sha40(head)||answer?.accepted_commit_sha!==p.accepted_commit_sha)throw new Error('github_invalid_ref');
+    for(const f of [answer.current,answer.accepted]){
+      if(f?.blob_sha!==p.blob_sha||f.content_sha256!==p.content_sha256||f.section_present!==true)throw new Error('github_revision_mismatch');
+    }
+    observation={state:'verified_current',revision:p.revision,accepted_commit_sha:p.accepted_commit_sha,
+      observed_commit_sha:head,blob_sha:answer.current.blob_sha,content_sha256:answer.current.content_sha256,
+      observed_at:timestamp,source:'github_authorized_reader',delivery_ack:false,node_application_ack:false};
   } catch (e) {
     observation = { state: 'unavailable_or_mismatch', revision: p.revision, observed_at: timestamp,
-      reason: allowedErrors.has(e?.message) ? e.message : 'github_readback_failed', delivery_ack: false, node_application_ack: false };
+      reason: allowedErrors.has(e?.message) || /^reader_http_[45][0-9]{2}$/.test(e?.message??'') ? e.message : 'github_readback_failed', delivery_ack: false, node_application_ack: false };
   }
   const old = task.result?.github_source_observation;
   const key = 'github-source:' + p.revision;

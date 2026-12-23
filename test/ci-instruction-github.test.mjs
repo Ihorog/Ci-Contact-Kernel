@@ -83,3 +83,25 @@ test('private process POST runs only exact authorized operation and persists sam
     assert.equal(trace.length,3);assert.equal(db.prepare('SELECT count(*) AS n FROM processes').get().n,1);
   }finally{globalThis.fetch=original;db.close();}
 });
+test('signal replay projects freshness and removed policy without modifying stored evidence',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const storage={sql:{exec(q,...args){const st=db.prepare(q);if(/^\s*SELECT/i.test(q)){const rs=st.all(...args);return {toArray:()=>rs,one:()=>rs[0],[Symbol.iterator]:()=>rs[Symbol.iterator]()};}st.run(...args);return {};}},setAlarm:async()=>{}};
+  const signal={signalId:task.signalId};
+  const input=createHash('sha256').update(JSON.stringify(signal)).digest('hex');
+  const fresh=await runGithubReadback(task,env,good(),Date.now());
+  const stale=await runGithubReadback(task,env,good(),Date.now()-3600001);
+  storage.sql.exec('CREATE TABLE processes (id TEXT PRIMARY KEY, replay TEXT UNIQUE, input TEXT, task TEXT, expires INTEGER)');
+  const replay=async(t,e)=>{
+    storage.sql.exec('INSERT OR REPLACE INTO processes VALUES (?,?,?,?,?)',task.id,task.signalId,input,JSON.stringify(t),Date.now()+86400000);
+    const response=await handleProcesses(new Request('https://fixture.invalid/ci/signal',{method:'POST',body:JSON.stringify(signal)}),storage,e);
+    const result=await response.json();
+    assert.equal(response.status,200);assert.equal(result.replayed,true);
+    assert.deepEqual(JSON.parse(db.prepare('SELECT task FROM processes').get().task),t);
+    return result.task.result.github_source_observation.state;
+  };
+  try{
+    assert.equal(await replay(fresh,env),'verified_current');
+    assert.equal(await replay(stale,env),'no_current_telemetry');
+    assert.equal(await replay(fresh,{}),'no_current_telemetry');
+  }finally{db.close();}
+});

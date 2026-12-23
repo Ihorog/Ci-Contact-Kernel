@@ -141,8 +141,11 @@ CIHUB or provider health. A bound private store is not evidence of a completed t
 For Worker writes, keep the original `signal.signalId` (1–128 letters, digits,
 periods, underscores, colons or hyphens) and signal across retries. Do not use a
 connection or JSON-RPC ID. Authorized `ci_resolve` returns the committed task.
-A different payload under the same ID fails. `ci_execute` reads the recorded
-outcome and cannot re-run a provider. The seven-day retention window matches
+A different payload under the same ID fails. For existing non-delegated tasks,
+`ci_execute` reads the recorded outcome and cannot re-run a provider.
+For a narrow, independently approved repository review task, the authenticated
+private-owner transport may claim an existing grant once. An MCP caller never
+issues a grant, changes its scope, or marks a provider operation complete. The seven-day retention window matches
 the task policy. After expiry do not automatically submit the operation again.
 
 Private tasks use separate SQLite objects under the existing
@@ -193,3 +196,51 @@ After approval and deployment, in a fresh GPT session with Orange and CIHUB
 confirmed offline, send `@Ci Шо в нас`. Record the actual ci_status invocation,
 the Worker timestamp and the corresponding answer. Keep the task open until
 this chain is observed. Merging these Worker paths triggers the main deploy workflow.
+
+
+### CI.AUTH.GATEWAY — task-bound repository review delegation
+
+The owner-only browser page at `/mcp/ci/private/delegation?task_id=...` displays
+the exact existing task, repository, source revision, patch SHA-256 and bounded
+review scope. The existing private Cloudflare Access session is required on all
+three routes (page, challenge, verify), but it is **not** a write grant.
+
+The challenge and verification POSTs use same-origin JSON requests. The server
+generates an unpredictable, five-minute, single-use challenge bound to the
+canonical existing task revision and independent owner passkey. The private
+SQLite process store consumes the challenge before verification, persists only a
+verified grant and authenticator counter, and never stores the raw assertion,
+biometrics, private key or provider credential. SimpleWebAuthn verifies the
+signature, RP ID, origin, exact challenge, user presence and user verification;
+cross-origin assertions are rejected. A changed task requires a fresh ceremony.
+
+The single trust input is `CI_AUTH_GATEWAY_OWNER_PASSKEY`, a server-provisioned
+JSON record with base64url `id`, base64url COSE `publicKey`, integer `counter`,
+`rpID: "ciplus.cimeika.com.ua"`, and
+`origin: "https://ciplus.cimeika.com.ua"`. These are public credential
+parameters verified at independent owner enrollment. The owner-held private
+key must remain in the authenticator. Do not generate a key for the owner,
+import an unverified browser-provided public key, or expose an MCP enrollment
+or approval tool. The candidate deliberately does not self-enroll: without an
+independently enrolled and provisioned credential, every challenge and
+verification fails closed with HTTP 503. The current email-only Access login
+does not provide that independent enrollment authority.
+
+The earlier draft's additional RSA issuer is unnecessary when the server
+directly verifies the trusted owner-held WebAuthn key. There is one grant path,
+one private process store, no duplicate authorization authority.
+
+An accepted grant has L3 review scope only, lasts at most five minutes, permits
+one use, excludes merge and deploy, is verified but unclaimed, and is not
+completed. Only the already authenticated private-owner execution request can
+claim it once; SQLite allocates the lease and fencing token before any external
+executor action. A replay or ambiguous response never authorizes a second write.
+An expired claimed lease requires reconciliation, not automatic re-execution.
+The external executor must still verify provider permissions, current revision,
+lease, exact review-branch scope and resulting provider evidence.
+
+This review candidate does not deploy or provision the independent owner
+credential or the external executor/provider verifier. Local tests use
+disposable authentic cryptographic fixtures, not the owner's real credential.
+Do not merge or deploy until the real enrollment path and runtime verification
+of those prerequisites are established.

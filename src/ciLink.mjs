@@ -140,7 +140,7 @@ export class CiLinkSnapshots {
       return this.ctx.blockConcurrencyWhile(() => handleJobs(request, this.ctx.storage));
     }
     if (new URL(request.url).pathname.startsWith('/ci/')) {
-      return this.ctx.blockConcurrencyWhile(() => handleProcesses(request, this.ctx.storage));
+      return this.ctx.blockConcurrencyWhile(() => handleProcesses(request, this.ctx.storage, this.env));
     }
     const { key, state } = await request.json();
     const storage = this.ctx.storage;

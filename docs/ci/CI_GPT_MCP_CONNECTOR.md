@@ -141,8 +141,11 @@ CIHUB or provider health. A bound private store is not evidence of a completed t
 For Worker writes, keep the original `signal.signalId` (1–128 letters, digits,
 periods, underscores, colons or hyphens) and signal across retries. Do not use a
 connection or JSON-RPC ID. Authorized `ci_resolve` returns the committed task.
-A different payload under the same ID fails. `ci_execute` reads the recorded
-outcome and cannot re-run a provider. The seven-day retention window matches
+A different payload under the same ID fails. For existing non-delegated tasks,
+`ci_execute` reads the recorded outcome and cannot re-run a provider.
+For a narrow, independently approved repository review task, the authenticated
+private-owner transport may claim an existing grant once. An MCP caller never
+issues a grant, changes its scope, or marks a provider operation complete. The seven-day retention window matches
 the task policy. After expiry do not automatically submit the operation again.
 
 Private tasks use separate SQLite objects under the existing
@@ -193,3 +196,46 @@ After approval and deployment, in a fresh GPT session with Orange and CIHUB
 confirmed offline, send `@Ci Шо в нас`. Record the actual ci_status invocation,
 the Worker timestamp and the corresponding answer. Keep the task open until
 this chain is observed. Merging these Worker paths triggers the main deploy workflow.
+
+
+### CI.AUTH.GATEWAY — task-bound repository review delegation
+
+The candidate consumes a compact RS256 signed assertion issued by the existing
+authoritative owner-authentication gateway after it verifies a fresh WebAuthn
+assertion with user verification. This is an acceptance path, not a new
+credential enrollment system, new permission authority, or an MCP approval tool.
+
+The separate owner-only POST `/mcp/ci/private/delegation` verifies both the
+existing private Cloudflare Access owner session and the independent signed
+assertion. It is not a tool advertised to MCP clients. The assertion is checked
+inside the same serialized private SQLite process store. No raw assertion,
+biometric information, private key, or provider credential is persisted. The
+only new trust inputs are a pinned public RSA JWK, trusted issuer and verified
+owner subject provisioned by the actual authority:
+
+- `CI_AUTH_GATEWAY_ISSUER`
+- `CI_AUTH_GATEWAY_OWNER_SUBJECT`
+- `CI_AUTH_GATEWAY_PUBLIC_JWK`
+
+Absent trust inputs deny the request. The signature must bind the stored
+task ID and canonical task-revision digest, exact repository, source ref,
+patch digest, action, executor, owner-MCP review handoff and L3 scope.
+It requires one use, maximum five minutes, an independently signed attestation
+of strong user verification, and explicitly excludes merge and deploy.
+The authority must not sign an automatic request from a tool or a chat message
+in place of the owner's verified authorization act.
+
+An accepted grant is stored as verified but unclaimed, not completed.
+Only the already authenticated private-owner execution request can claim it
+once; the durable object allocates the lease and fencing token before any
+external executor action. The response differentiates a new claim from a
+replay. A replay or ambiguous response never authorizes a second write.
+An expired claimed lease requires reconciliation, not automatic re-execution.
+The external executor must still verify provider permissions, current revision,
+lease, exact review-branch scope and resulting provider evidence. A grant or
+claim cannot be presented as completed.
+
+This candidate does not deploy or configure the trusted issuer, its owner
+verification UI, the external executor, or the independent provider verifier.
+No live authorization or external execution is established by its isolated
+tests. Do not enable with a fabricated key or self-issued assertion.

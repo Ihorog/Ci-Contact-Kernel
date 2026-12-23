@@ -96,7 +96,12 @@ async function handleCiMcp(request, env, neuro, ownerAuthorized = false) {
   const originUrl = new URL(request.url);
   const fetchControlPlane = async (input, init = {}) => {
     const requestedUrl = new URL(typeof input === 'string' ? input : input.url);
-    const localUrl = new URL(`${requestedUrl.pathname}${requestedUrl.search}`, originUrl.origin);
+    // A legacy bearer may still read the earlier recorded outcome; only the
+    // verified private-owner transport may request the task-bound claim route.
+    const runMatch = ownerAuthorized === true && init.method === 'POST'
+      ? requestedUrl.pathname.match(/^\/ci\/task\/([\w-]+)\/run$/) : null;
+    const internalPath = runMatch ? `/ci/owner/task/${runMatch[1]}/claim` : requestedUrl.pathname;
+    const localUrl = new URL(`${internalPath}${requestedUrl.search}`, originUrl.origin);
     const headers = new Headers(init.headers || {});
     const localRequest = new Request(localUrl.toString(), {
       method: init.method || 'GET',
@@ -186,6 +191,26 @@ async function handleCiPrivateMcp(request, env) {
     ciPrivateKeyCache = jwks;
   }
   if (!await isKazkar(request,{...env,CI_ACCESS_JWKS:jwks.value})) return json({error:"Forbidden"},403,request,env);
+  // No MCP tool can mint or approve a repository grant. This separate owner
+  // route requires the existing verified Access identity AND an independently
+  // signed, task-bound strong-authentication assertion.
+  if (new URL(request.url).pathname === "/mcp/ci/private/delegation") {
+    if (request.method !== "POST") return json({error:"Method not allowed"},405,request,env);
+    const origin = request.headers.get("origin");
+    if (origin && origin !== new URL(request.url).origin) return json({error:"Forbidden"},403,request,env);
+    const parsed = await readJson(request, env);
+    if (parsed.errorResponse) return parsed.errorResponse;
+    const {task_id, assertion} = parsed.value || {};
+    const response = await processRequest(new Request("https://ci.internal/ci/owner/task-delegation", {
+      method: "POST", headers: {"content-type":"application/json"},
+      body: JSON.stringify({task_id, assertion}),
+    }), env, "mcp");
+    const headers = new Headers(response.headers);
+    headers.set("cache-control", "no-store");
+    headers.set("x-content-type-options", "nosniff");
+    return new Response(response.body, {status: response.status, headers});
+  }
+
   if (request.method === "GET" && (request.headers.get("accept") || "").includes("text/html")) {
     return json({status:"ok",role:"owner",private_mcp:"available",key_source:jwks.source,key_refresh:jwks.refresh,public_write:false,timestamp:new Date().toISOString()},200,request,env);
   }
@@ -213,7 +238,9 @@ export default {
       }
     }
 
-    if (pathname === '/mcp/ci/private') return handleCiPrivateMcp(request, env);
+    if (pathname === '/mcp/ci/private' || pathname === '/mcp/ci/private/delegation') {
+      return handleCiPrivateMcp(request, env);
+    }
     const neuro = pathname === '/ci/neuro' || pathname === '/ci/neuro/admin';
     if (neuro || pathname === '/mcp/ci' || pathname === '/mcp/ci/') {
       try {

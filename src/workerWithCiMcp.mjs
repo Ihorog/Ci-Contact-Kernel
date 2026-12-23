@@ -1,3 +1,4 @@
+import { repositoryApprovalPage } from './ciRepositoryApprovalPage.mjs';
 import { isKazkar, neuroMessage } from './ciNeuro.mjs';
 import { processRequest } from './ciProcesses.mjs';
 import baseWorker, { VodyanyiState } from './worker.mjs';
@@ -191,24 +192,25 @@ async function handleCiPrivateMcp(request, env) {
     ciPrivateKeyCache = jwks;
   }
   if (!await isKazkar(request,{...env,CI_ACCESS_JWKS:jwks.value})) return json({error:"Forbidden"},403,request,env);
-  // No MCP tool can mint or approve a repository grant. This separate owner
-  // route requires the existing verified Access identity AND an independently
-  // signed, task-bound strong-authentication assertion.
-  if (new URL(request.url).pathname === "/mcp/ci/private/delegation") {
+  // Existing Access owner identity plus task-bound independent WebAuthn.
+  const delegationPath = new URL(request.url).pathname;
+  if (delegationPath === "/mcp/ci/private/delegation") {
+    if (request.method !== "GET") return json({error:"Method not allowed"},405,request,env);
+    return repositoryApprovalPage();
+  }
+  const ceremony = delegationPath.match(/^\/mcp\/ci\/private\/delegation\/(challenge|verify)$/);
+  if (ceremony) {
     if (request.method !== "POST") return json({error:"Method not allowed"},405,request,env);
-    const origin = request.headers.get("origin");
-    if (origin && origin !== new URL(request.url).origin) return json({error:"Forbidden"},403,request,env);
-    const parsed = await readJson(request, env);
+    if (request.headers.get("origin") !== new URL(request.url).origin
+        || !/^application\/json(?:;|$)/i.test(request.headers.get("content-type") || "")) {
+      return json({error:"Forbidden"},403,request,env);
+    }
+    const parsed = await readJson(request,env);
     if (parsed.errorResponse) return parsed.errorResponse;
-    const {task_id, assertion} = parsed.value || {};
-    const response = await processRequest(new Request("https://ci.internal/ci/owner/task-delegation", {
-      method: "POST", headers: {"content-type":"application/json"},
-      body: JSON.stringify({task_id, assertion}),
-    }), env, "mcp");
-    const headers = new Headers(response.headers);
-    headers.set("cache-control", "no-store");
-    headers.set("x-content-type-options", "nosniff");
-    return new Response(response.body, {status: response.status, headers});
+    const response = await processRequest(new Request("https://ci.internal/ci/owner/task-delegation/"+ceremony[1],{
+      method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(parsed.value),
+    }),env,"mcp");
+    return new Response(response.body,{status:response.status,headers:{"content-type":"application/json","cache-control":"no-store","x-content-type-options":"nosniff"}});
   }
 
   if (request.method === "GET" && (request.headers.get("accept") || "").includes("text/html")) {
@@ -238,7 +240,8 @@ export default {
       }
     }
 
-    if (pathname === '/mcp/ci/private' || pathname === '/mcp/ci/private/delegation') {
+    if (pathname.startsWith('/ci/owner/')) return json({error:'Not found'},404,request,env);
+    if (pathname === '/mcp/ci/private' || /^\/mcp\/ci\/private\/delegation(?:\/(?:challenge|verify))?$/.test(pathname)) {
       return handleCiPrivateMcp(request, env);
     }
     const neuro = pathname === '/ci/neuro' || pathname === '/ci/neuro/admin';

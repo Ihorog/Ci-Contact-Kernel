@@ -200,42 +200,47 @@ this chain is observed. Merging these Worker paths triggers the main deploy work
 
 ### CI.AUTH.GATEWAY — task-bound repository review delegation
 
-The candidate consumes a compact RS256 signed assertion issued by the existing
-authoritative owner-authentication gateway after it verifies a fresh WebAuthn
-assertion with user verification. This is an acceptance path, not a new
-credential enrollment system, new permission authority, or an MCP approval tool.
+The owner-only browser page at `/mcp/ci/private/delegation?task_id=...` displays
+the exact existing task, repository, source revision, patch SHA-256 and bounded
+review scope. The existing private Cloudflare Access session is required on all
+three routes (page, challenge, verify), but it is **not** a write grant.
 
-The separate owner-only POST `/mcp/ci/private/delegation` verifies both the
-existing private Cloudflare Access owner session and the independent signed
-assertion. It is not a tool advertised to MCP clients. The assertion is checked
-inside the same serialized private SQLite process store. No raw assertion,
-biometric information, private key, or provider credential is persisted. The
-only new trust inputs are a pinned public RSA JWK, trusted issuer and verified
-owner subject provisioned by the actual authority:
+The challenge and verification POSTs use same-origin JSON requests. The server
+generates an unpredictable, five-minute, single-use challenge bound to the
+canonical existing task revision and independent owner passkey. The private
+SQLite process store consumes the challenge before verification, persists only a
+verified grant and authenticator counter, and never stores the raw assertion,
+biometrics, private key or provider credential. SimpleWebAuthn verifies the
+signature, RP ID, origin, exact challenge, user presence and user verification;
+cross-origin assertions are rejected. A changed task requires a fresh ceremony.
 
-- `CI_AUTH_GATEWAY_ISSUER`
-- `CI_AUTH_GATEWAY_OWNER_SUBJECT`
-- `CI_AUTH_GATEWAY_PUBLIC_JWK`
+The single trust input is `CI_AUTH_GATEWAY_OWNER_PASSKEY`, a server-provisioned
+JSON record with base64url `id`, base64url COSE `publicKey`, integer `counter`,
+`rpID: "ciplus.cimeika.com.ua"`, and
+`origin: "https://ciplus.cimeika.com.ua"`. These are public credential
+parameters verified at independent owner enrollment. The owner-held private
+key must remain in the authenticator. Do not generate a key for the owner,
+import an unverified browser-provided public key, or expose an MCP enrollment
+or approval tool. The candidate deliberately does not self-enroll: without an
+independently enrolled and provisioned credential, every challenge and
+verification fails closed with HTTP 503. The current email-only Access login
+does not provide that independent enrollment authority.
 
-Absent trust inputs deny the request. The signature must bind the stored
-task ID and canonical task-revision digest, exact repository, source ref,
-patch digest, action, executor, owner-MCP review handoff and L3 scope.
-It requires one use, maximum five minutes, an independently signed attestation
-of strong user verification, and explicitly excludes merge and deploy.
-The authority must not sign an automatic request from a tool or a chat message
-in place of the owner's verified authorization act.
+The earlier draft's additional RSA issuer is unnecessary when the server
+directly verifies the trusted owner-held WebAuthn key. There is one grant path,
+one private process store, no duplicate authorization authority.
 
-An accepted grant is stored as verified but unclaimed, not completed.
-Only the already authenticated private-owner execution request can claim it
-once; the durable object allocates the lease and fencing token before any
-external executor action. The response differentiates a new claim from a
-replay. A replay or ambiguous response never authorizes a second write.
+An accepted grant has L3 review scope only, lasts at most five minutes, permits
+one use, excludes merge and deploy, is verified but unclaimed, and is not
+completed. Only the already authenticated private-owner execution request can
+claim it once; SQLite allocates the lease and fencing token before any external
+executor action. A replay or ambiguous response never authorizes a second write.
 An expired claimed lease requires reconciliation, not automatic re-execution.
 The external executor must still verify provider permissions, current revision,
-lease, exact review-branch scope and resulting provider evidence. A grant or
-claim cannot be presented as completed.
+lease, exact review-branch scope and resulting provider evidence.
 
-This candidate does not deploy or configure the trusted issuer, its owner
-verification UI, the external executor, or the independent provider verifier.
-No live authorization or external execution is established by its isolated
-tests. Do not enable with a fabricated key or self-issued assertion.
+This review candidate does not deploy or provision the independent owner
+credential or the external executor/provider verifier. Local tests use
+disposable authentic cryptographic fixtures, not the owner's real credential.
+Do not merge or deploy until the real enrollment path and runtime verification
+of those prerequisites are established.

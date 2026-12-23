@@ -1,5 +1,5 @@
 import { execute } from '../supabase/functions/_shared/ci-task.mjs';
-import { verifyRepositoryDelegation, recordRepositoryDelegation, repositoryEffectiveTask, claimRepositoryDelegation } from './ciRepoDelegation.mjs';
+import { verifyRepositoryDelegation, prepareRepositoryChallenge, repositoryOwnerCredential, recordRepositoryDelegation, repositoryEffectiveTask, claimRepositoryDelegation } from './ciRepoDelegation.mjs';
 
 const retention = 7 * 24 * 3600 * 1000;
 const reply = (body, status = 200) => Response.json(body, { status });
@@ -68,23 +68,48 @@ export async function handleProcesses(request, storage, env = {}) {
     const rows = sql.exec('SELECT task FROM processes ORDER BY rowid DESC LIMIT ?', limit);
     return reply({ tasks: Array.from(rows, row => repositoryEffectiveTask(JSON.parse(row.task))) });
   }
-  // Internal owner endpoint, not part of the MCP tool surface. The signed
-  // authorization is verified inside the same serialized durable store.
-  if (pathname === '/ci/owner/task-delegation' && request.method === 'POST') {
+  // Owner-only ceremony in the existing private, serialized SQLite store.
+  // The external Worker authenticates the owner; MCP never exposes these routes.
+  const delegationRoute = pathname.match(/^\/ci\/owner\/task-delegation\/(challenge|verify)$/);
+  if (delegationRoute && request.method === 'POST') {
     let body;
     try { body = await request.json(); } catch { return reply({ error: 'invalid_body' }, 400); }
-    if (typeof body?.task_id !== 'string' || !/^[\w-]{1,128}$/.test(body.task_id)) {
-      return reply({ error: 'task_id_required' }, 400);
-    }
+    if (typeof body?.task_id !== 'string' || !/^[\w-]{1,128}$/.test(body.task_id)) return reply({ error:'task_id_required' },400);
     const row = sql.exec('SELECT task FROM processes WHERE id = ?', body.task_id).toArray()[0];
-    if (!row) return reply({ error: 'Task not found' }, 404);
+    if (!row) return reply({error:'Task not found'},404);
     const task = repositoryEffectiveTask(JSON.parse(row.task));
-    const decision = await verifyRepositoryDelegation(body.assertion, task, env);
-    if (!decision.ok) return reply({ error: decision.error }, decision.status);
-    if (decision.grant.expiresAt <= Date.now()) return reply({ error: 'delegation_expired' }, 409);
-    const updated = recordRepositoryDelegation(task, decision.grant);
-    sql.exec('UPDATE processes SET task = ? WHERE id = ?', JSON.stringify(updated), task.id);
-    return reply({ task: updated }, 202);
+    const credential = await repositoryOwnerCredential(env);
+    if (!credential) return reply({error:'delegation_trust_unavailable'},503);
+    sql.exec('CREATE TABLE IF NOT EXISTS repo_challenges (task_id TEXT PRIMARY KEY, challenge TEXT NOT NULL, expires INTEGER NOT NULL)');
+    sql.exec('CREATE TABLE IF NOT EXISTS repo_authenticator_counters (fingerprint TEXT PRIMARY KEY, counter INTEGER NOT NULL)');
+    sql.exec('DELETE FROM repo_challenges WHERE expires <= ?', Date.now());
+    const current = sql.exec('SELECT challenge FROM repo_challenges WHERE task_id = ?',task.id).toArray()[0];
+    if (delegationRoute[1] === 'challenge') {
+      const decision = await prepareRepositoryChallenge(task, env);
+      if (!decision.ok) return reply({error:decision.error},decision.status);
+      // Reuse an outstanding challenge for the same immutable task revision.
+      let challenge = decision.challenge;
+      if (current) {
+        const prior = JSON.parse(current.challenge);
+        if (prior.taskRevision === challenge.taskRevision && prior.credentialFingerprint === credential.fingerprint
+            && prior.expiresAt > Date.now()) challenge = prior;
+      }
+      sql.exec('INSERT OR REPLACE INTO repo_challenges VALUES (?, ?, ?)',task.id,JSON.stringify(challenge),challenge.expiresAt);
+      return reply({challengeId:challenge.id,publicKey:challenge.options,expiresAt:challenge.expiresAt,review:decision.review});
+    }
+    const challenge = current && JSON.parse(current.challenge);
+    if (!challenge || challenge.id !== body.challenge_id) return reply({error:'challenge_missing_or_consumed'},409);
+    // Consume before invoking the verifier, including failures. A new ceremony
+    // is required; concurrent or retried assertions can never authorize twice.
+    sql.exec('DELETE FROM repo_challenges WHERE task_id = ?',task.id);
+    const counterRow = sql.exec('SELECT counter FROM repo_authenticator_counters WHERE fingerprint = ?',credential.fingerprint).toArray()[0];
+    const decision = await verifyRepositoryDelegation(body.assertion,task,env,challenge,counterRow?.counter ?? credential.counter);
+    if (!decision.ok) return reply({error:decision.error},decision.status);
+    if (decision.grant.expiresAt <= Date.now()) return reply({error:'delegation_expired'},409);
+    const updated = recordRepositoryDelegation(task,decision.grant);
+    sql.exec('INSERT OR REPLACE INTO repo_authenticator_counters VALUES (?, ?)',credential.fingerprint,decision.counter);
+    sql.exec('UPDATE processes SET task = ? WHERE id = ?',JSON.stringify(updated),task.id);
+    return reply({task:updated},202);
   }
   const ownerClaim = pathname.match(/^\/ci\/owner\/task\/([\w-]+)\/claim$/);
   if (ownerClaim && request.method === 'POST') {

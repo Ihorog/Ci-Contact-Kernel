@@ -1,4 +1,5 @@
 import { execute } from '../supabase/functions/_shared/ci-task.mjs';
+import { isGithubReadbackAuthorized, projectGithubReadback, runGithubReadback } from './ciInstructionGithub.mjs';
 
 const retention = 7 * 24 * 3600 * 1000;
 const reply = (body, status = 200) => Response.json(body, { status });
@@ -20,7 +21,7 @@ export function pruneProcesses(storage) {
 
 // Executed under CiLinkSnapshots.blockConcurrencyWhile. Classification is
 // local and synchronous. There is no remote side effect before the commit.
-export async function handleProcesses(request, storage) {
+export async function handleProcesses(request, storage, env = {}) {
   const { pathname, searchParams } = new URL(request.url);
   const sql = storage.sql;
   // A status read must interrogate the existing SQLite store without creating
@@ -65,12 +66,17 @@ export async function handleProcesses(request, storage) {
   if (pathname === '/ci/tasks' && request.method === 'GET') {
     const limit = Math.min(200, Math.max(1, Math.trunc(Number(searchParams.get('limit'))) || 20));
     const rows = sql.exec('SELECT task FROM processes ORDER BY rowid DESC LIMIT ?', limit);
-    return reply({ tasks: Array.from(rows, row => JSON.parse(row.task)) });
+    return reply({ tasks: Array.from(rows, row => projectGithubReadback(JSON.parse(row.task), env)) });
   }
   const match = pathname.match(/^\/ci\/task\/([\w-]+)(\/run)?$/);
   if (match && request.method === (match[2] ? 'POST' : 'GET')) {
     const row = sql.exec('SELECT task FROM processes WHERE id = ?', match[1]).toArray()[0];
-    return row ? reply({ task: JSON.parse(row.task) }) : reply({ error: 'Task not found' }, 404);
+    if (!row) return reply({ error: 'Task not found' }, 404);
+    const task = JSON.parse(row.task);
+    if (!match[2] || !isGithubReadbackAuthorized(task, env)) return reply({ task: projectGithubReadback(task, env) });
+    const updated = await runGithubReadback(task, env);
+    sql.exec('UPDATE processes SET task = ? WHERE id = ?', JSON.stringify(updated), task.id);
+    return reply({ task: updated });
   }
   return reply({ error: 'Unknown process route' }, 404);
 }

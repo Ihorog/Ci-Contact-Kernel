@@ -1,38 +1,15 @@
-const CLASSIFICATIONS = new Set([
-  "fact",
-  "intent",
-  "task",
-  "event",
-  "memory",
-  "service_action",
-  "device_action",
-  "repo_action",
-  "deploy_action",
-  "human_action",
-  "unknown",
-]);
-
 const ROUTES = {
   fact: { targetNode: "ci.memory.node", executionCenter: "memory" },
   memory: { targetNode: "ci.memory.node", executionCenter: "memory" },
-  repo_action: { targetNode: "ci.repo.node", executionCenter: "repo" },
-  service_action: { targetNode: "ci.service.node", executionCenter: "service" },
-  device_action: { targetNode: "ci.device.node", executionCenter: "device" },
-  deploy_action: { targetNode: "ci.device.node", executionCenter: "device" },
-  human_action: { targetNode: "ci.human.node", executionCenter: "human" },
+  repo_action: { targetNode: "ci.repo.node", executionCenter: "repo", permissionLevel: "L3_REPO_WRITE" },
+  service_action: { targetNode: "ci.service.node", executionCenter: "service", permissionLevel: "L4_EXTERNAL_API_WRITE" },
+  device_action: { targetNode: "ci.device.node", executionCenter: "device", permissionLevel: "L5_DEPLOY_OR_DEVICE_ACTION" },
+  deploy_action: { targetNode: "ci.device.node", executionCenter: "device", permissionLevel: "L5_DEPLOY_OR_DEVICE_ACTION" },
+  human_action: { targetNode: "ci.human.node", executionCenter: "human", permissionLevel: "L2_LOCAL_WRITE" },
   intent: { targetNode: "ci.ai.node", executionCenter: "ai" },
-  task: { targetNode: "ci.ai.node", executionCenter: "ai" },
+  task: { targetNode: "ci.ai.node", executionCenter: "ai", permissionLevel: "L1_DRAFT" },
   event: { targetNode: "ci.local.node", executionCenter: "local" },
   unknown: { targetNode: "ci.unknown.node", executionCenter: "local" },
-};
-
-const PERMISSION_LEVELS = {
-  deploy_action: "L5_DEPLOY_OR_DEVICE_ACTION",
-  device_action: "L5_DEPLOY_OR_DEVICE_ACTION",
-  service_action: "L4_EXTERNAL_API_WRITE",
-  repo_action: "L3_REPO_WRITE",
-  human_action: "L2_LOCAL_WRITE",
-  task: "L1_DRAFT",
 };
 
 const ELEVATED_PERMISSIONS = {
@@ -80,7 +57,7 @@ function signalText(payload) {
 
 function classify(payload) {
   const direct = String(payload.classification || payload.type || "").toLowerCase();
-  if (CLASSIFICATIONS.has(direct)) return direct;
+  if (Object.hasOwn(ROUTES, direct)) return direct;
 
   const text = signalText(payload);
   if (/\b(deploy|deployment|release)\b|депло|розгорн|реліз/.test(text)) return "deploy_action";
@@ -97,7 +74,16 @@ function classify(payload) {
 }
 
 function permissionFor(classification, payload) {
-  const level = payload.permissionLevel || PERMISSION_LEVELS[classification] || "L0_READ";
+  const minimum = ROUTES[classification].permissionLevel || "L0_READ";
+  const { permissionLevel: level = minimum, permissions } = payload;
+  if (typeof level !== "string" ||
+      (level !== "L0_READ" && level !== "L1_DRAFT" && !Object.hasOwn(ELEVATED_PERMISSIONS, level))) {
+    return { level: minimum, allowed: false, decision: "BLOCKED: Unknown permission level." };
+  }
+  // Both names are now canonical L0..L5. Grants for different scopes are independent.
+  if (level[1] < minimum[1]) {
+    return { level: minimum, allowed: false, decision: "BLOCKED: Below route permission level." };
+  }
   if (level === "L0_READ" || level === "L1_DRAFT") {
     return {
       level,
@@ -106,21 +92,27 @@ function permissionFor(classification, payload) {
     };
   }
 
-  const requirement = ELEVATED_PERMISSIONS[level];
-  if (!requirement) {
-    return {
-      level,
-      allowed: false,
-      decision: "BLOCKED: Unknown permission level.",
-    };
+  const granted = key => Object.hasOwn(permissions ?? {}, key) && permissions[key] === true;
+  const required = ELEVATED_PERMISSIONS[minimum];
+  if (required && level !== minimum && !granted(required.key)) {
+    return { level, allowed: false, decision: `BLOCKED: ${required.missing}` };
   }
 
-  const allowed = payload.permissions?.[requirement.key] === true;
+  const requirement = ELEVATED_PERMISSIONS[level];
+  const allowed = granted(requirement.key);
   return {
     level,
     allowed,
     decision: `${allowed ? "ALLOWED" : "BLOCKED"}: ${allowed ? requirement.allowed : requirement.missing}`,
   };
+}
+
+// This adapter can attest only its own result_outcome, never caller-supplied evidence.
+function canVerifyLocally(policy, required) {
+  if (!Array.isArray(required) || !required.length) return false;
+  for (const id of required) if (typeof id !== "string" || !id.trim()) return false;
+  if (policy === "any_verifier") return required.includes("result_outcome");
+  return policy === "all_verifiers" && required.every(id => id === "result_outcome");
 }
 
 export function execute(payload, source) {
@@ -129,7 +121,9 @@ export function execute(payload, source) {
   const route = ROUTES[classification] || ROUTES.unknown;
   const permission = permissionFor(classification, payload);
   const sensitive = SENSITIVE_CENTERS.has(route.executionCenter);
-  const completed = permission.allowed && !sensitive;
+  const { completionPolicy = "all_verifiers", requiredVerifiers = ["result_outcome"] } = payload;
+  const verifiable = classification !== "unknown" && canVerifyLocally(completionPolicy, requiredVerifiers);
+  const completed = permission.allowed && !sensitive && verifiable;
 
   let result;
   let verification;
@@ -146,6 +140,10 @@ export function execute(payload, source) {
     };
     verification = { status: "blocked", method: "safe_stub" };
     nextSuggestedAction = "Delegate execution to an authorized service and verify its result.";
+  } else if (!verifiable) {
+    result = { outcome: "pending", message: "No verified executor result." };
+    verification = { status: "unverified", method: classification === "unknown" ? "classification_only" : "missing_evidence" };
+    nextSuggestedAction = "Await an authorized executor.";
   } else {
     result = {
       outcome: "ok",
@@ -179,8 +177,8 @@ export function execute(payload, source) {
     payload,
     result,
     verification,
-    completionPolicy: payload.completionPolicy || "all_verifiers",
-    requiredVerifiers: payload.requiredVerifiers || ["result_outcome"],
+    completionPolicy,
+    requiredVerifiers,
     verificationResults: completed
       ? [{ verifierId: "result_outcome", status: "pass", timestamp, evidence: { outcome: "ok" } }]
       : [],

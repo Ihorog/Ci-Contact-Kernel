@@ -74,7 +74,16 @@ function classify(payload) {
 }
 
 function permissionFor(classification, payload) {
-  const level = payload.permissionLevel || ROUTES[classification]?.permissionLevel || "L0_READ";
+  const minimum = ROUTES[classification].permissionLevel || "L0_READ";
+  const { permissionLevel: level = minimum, permissions } = payload;
+  if (typeof level !== "string" ||
+      (level !== "L0_READ" && level !== "L1_DRAFT" && !Object.hasOwn(ELEVATED_PERMISSIONS, level))) {
+    return { level: minimum, allowed: false, decision: "BLOCKED: Unknown permission level." };
+  }
+  // Both names are now canonical L0..L5. Grants for different scopes are independent.
+  if (level[1] < minimum[1]) {
+    return { level: minimum, allowed: false, decision: "BLOCKED: Below route permission level." };
+  }
   if (level === "L0_READ" || level === "L1_DRAFT") {
     return {
       level,
@@ -83,21 +92,27 @@ function permissionFor(classification, payload) {
     };
   }
 
-  const requirement = ELEVATED_PERMISSIONS[level];
-  if (!requirement) {
-    return {
-      level,
-      allowed: false,
-      decision: "BLOCKED: Unknown permission level.",
-    };
+  const granted = key => Object.hasOwn(permissions ?? {}, key) && permissions[key] === true;
+  const required = ELEVATED_PERMISSIONS[minimum];
+  if (required && level !== minimum && !granted(required.key)) {
+    return { level, allowed: false, decision: `BLOCKED: ${required.missing}` };
   }
 
-  const allowed = payload.permissions?.[requirement.key] === true;
+  const requirement = ELEVATED_PERMISSIONS[level];
+  const allowed = granted(requirement.key);
   return {
     level,
     allowed,
     decision: `${allowed ? "ALLOWED" : "BLOCKED"}: ${allowed ? requirement.allowed : requirement.missing}`,
   };
+}
+
+// This adapter can attest only its own result_outcome, never caller-supplied evidence.
+function canVerifyLocally(policy, required) {
+  if (!Array.isArray(required) || !required.length) return false;
+  for (const id of required) if (typeof id !== "string" || !id.trim()) return false;
+  if (policy === "any_verifier") return required.includes("result_outcome");
+  return policy === "all_verifiers" && required.every(id => id === "result_outcome");
 }
 
 export function execute(payload, source) {
@@ -106,7 +121,9 @@ export function execute(payload, source) {
   const route = ROUTES[classification] || ROUTES.unknown;
   const permission = permissionFor(classification, payload);
   const sensitive = SENSITIVE_CENTERS.has(route.executionCenter);
-  const completed = permission.allowed && !sensitive;
+  const { completionPolicy = "all_verifiers", requiredVerifiers = ["result_outcome"] } = payload;
+  const verifiable = classification !== "unknown" && canVerifyLocally(completionPolicy, requiredVerifiers);
+  const completed = permission.allowed && !sensitive && verifiable;
 
   let result;
   let verification;
@@ -123,6 +140,10 @@ export function execute(payload, source) {
     };
     verification = { status: "blocked", method: "safe_stub" };
     nextSuggestedAction = "Delegate execution to an authorized service and verify its result.";
+  } else if (!verifiable) {
+    result = { outcome: "pending", message: "No verified executor result." };
+    verification = { status: "unverified", method: classification === "unknown" ? "classification_only" : "missing_evidence" };
+    nextSuggestedAction = "Await an authorized executor.";
   } else {
     result = {
       outcome: "ok",
@@ -156,8 +177,8 @@ export function execute(payload, source) {
     payload,
     result,
     verification,
-    completionPolicy: payload.completionPolicy || "all_verifiers",
-    requiredVerifiers: payload.requiredVerifiers || ["result_outcome"],
+    completionPolicy,
+    requiredVerifiers,
     verificationResults: completed
       ? [{ verifierId: "result_outcome", status: "pass", timestamp, evidence: { outcome: "ok" } }]
       : [],

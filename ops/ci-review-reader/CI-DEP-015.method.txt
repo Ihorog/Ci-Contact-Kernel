@@ -1,0 +1,36 @@
+  // CI-DEP-015: fixed, read-only repository projection. No caller-controlled URL or credential exposure.
+  async readCiAgents116(){
+    if(!this.env.CI_GITHUB_READ_TOKEN)throw Error('private reader not configured');
+    const repo='Ihorog/Ci-Contact-Kernel';
+    const accepted='bdc7ed4a6affef4573bbefaffe5a8877b04c2c2d';
+    const hex=(buffer)=>Array.from(new Uint8Array(buffer),n=>n.toString(16).padStart(2,'0')).join('');
+    const end=Date.now()+6000;
+    const get=async path=>{
+      const left=end-Date.now();
+      if(left<=0)throw Error('reader_timeout');
+      try {
+        return await read(this.env,repo,path,false,Math.min(left,3500));
+      } catch(e) {
+        if(Date.now()>=end||e?.name==='TimeoutError'||e?.name==='AbortError')throw Error('reader_timeout');
+        throw e;
+      }
+    };
+    const ref=await get('/git/ref/heads/main');
+    const head=ref?.object?.sha;
+    if(ref?.ref!=='refs/heads/main'||ref.object.type!=='commit'||!sha.test(head))throw Error('github_invalid_ref');
+    const file=async(commit)=>{
+      const f=await get('/contents/AGENTS.md?ref='+commit);
+      if(f?.path!=='AGENTS.md'||f.type!=='file'||f.encoding!=='base64'||!sha.test(f.sha)||typeof f.content!=='string'||f.content.length>100000||!Number.isInteger(f.size)||f.size<1||f.size>65536)throw Error('github_invalid_file');
+      const b=Uint8Array.from(atob(f.content.replace(/\s/g,'')),c=>c.charCodeAt(0));
+      if(b.length!==f.size)throw Error('github_size_mismatch');
+      const p=new TextEncoder().encode('blob '+b.length+'\0');
+      const git=new Uint8Array(p.length+b.length);git.set(p);git.set(b,p.length);
+      const [gitHash,contentHash]=await Promise.all([crypto.subtle.digest('SHA-1',git),crypto.subtle.digest('SHA-256',b)]);
+      if(hex(gitHash)!==f.sha)throw Error('github_revision_mismatch');
+      return {blob_sha:f.sha,content_sha256:hex(contentHash),section_present:/(?:^|[ \t])§1\.16(?=[ \t\r\n]|$)/m.test(new TextDecoder().decode(b))};
+    };
+    const current=await file(head);
+    const pinned=head===accepted?current:await file(accepted);
+    if(Date.now()>=end)throw Error('reader_timeout');
+    return {head,accepted_commit_sha:accepted,current,accepted:pinned};
+  }

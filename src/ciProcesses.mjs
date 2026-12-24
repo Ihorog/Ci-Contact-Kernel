@@ -74,9 +74,13 @@ export async function handleProcesses(request, storage, env = {}) {
     if (!row) return reply({ error: 'Task not found' }, 404);
     const task = JSON.parse(row.task);
     if (!match[2] || !isGithubReadbackAuthorized(task, env)) return reply({ task: projectGithubReadback(task, env) });
-    const updated = await runGithubReadback(task, env);
-    sql.exec('UPDATE processes SET task = ? WHERE id = ?', JSON.stringify(updated), task.id);
-    return reply({ task: updated });
+    const updated = projectGithubReadback(await runGithubReadback(task, env), env);
+    // A concurrent completion must not replace a newer observation or reopen a closed incident.
+    sql.exec('UPDATE processes SET task = ? WHERE id = ? AND task = ? AND expires > ?',
+      JSON.stringify(updated), task.id, row.task, Date.now());
+    const current = sql.exec('SELECT task FROM processes WHERE id = ? AND expires > ?', task.id, Date.now()).toArray()[0];
+    if (!current) return reply({ error: 'Task not found' }, 404);
+    return reply({ task: projectGithubReadback(JSON.parse(current.task), env) });
   }
   return reply({ error: 'Unknown process route' }, 404);
 }

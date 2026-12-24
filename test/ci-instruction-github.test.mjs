@@ -106,3 +106,137 @@ test('signal replay projects freshness and removed policy without modifying stor
   }finally{db.close();}
 });
 
+const observation = t => t.result.github_source_observation;
+function checkBlocked(t) {
+  assert.equal(t.status, 'BLOCKED');
+  assert.equal(t.result.acceptance_verified, false);
+  assert.equal(observation(t).delivery_ack, false);
+  assert.equal(observation(t).node_application_ack, false);
+}
+
+test('readCiAgents116 cannot certify another revision with identical bytes', async () => {
+  const trace = [];
+  for (const revision of ['1.17', '1.160', 1.16]) {
+    const e = withReader(good(trace), {CI_DEP_015_GITHUB_POLICY:{...policy,revision}});
+    assert.equal(isGithubReadbackAuthorized(task,e),false);
+    assert.equal(await runGithubReadback(task,e),task);
+  }
+  assert.deepEqual(trace,[]);
+});
+
+test('cached evidence must identify the authorized reader and a valid observed commit', async () => {
+  const r = await runGithubReadback(task,withReader(good()),noFallback,now);
+  for (const change of [{source:'github_public_contents_api'}, {source:null}, {observed_commit_sha:'main'},
+      {delivery_ack:true}, {node_application_ack:true}, {observed_at:new Date(now+1).toISOString()}]) {
+    const copy = structuredClone(r);
+    Object.assign(observation(copy),change);
+    const view = projectGithubReadback(copy,env,now);
+    assert.equal(observation(view).state,'no_current_telemetry');
+    checkBlocked(view);
+  }
+});
+
+test('hung RPC expires once, late completion is ignored, retry deduplicates, fresh read closes', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date'],now});
+  let release, disposed=0;
+  const call=new Promise(resolve=>{release=resolve});
+  call[Symbol.dispose]=()=>{disposed++};
+  const stalled=withReader({readCiAgents116:()=>call});
+  const pending=runGithubReadback(task,stalled);
+  t.mock.timers.tick(5999);
+  assert.equal(disposed,0);
+  t.mock.timers.tick(1);
+  const first=await pending;
+  assert.equal(disposed,1);
+  assert.equal(observation(first).reason,'reader_timeout');
+  assert.equal(observation(first).incident.state,'open');
+  checkBlocked(first);
+  const second=runGithubReadback(first,stalled);
+  t.mock.timers.tick(6000);
+  const repeat=await second;
+  assert.equal(observation(repeat).incident.first_seen,observation(first).incident.first_seen);
+  release(await good().readCiAgents116());
+  await call;
+  assert.equal(observation(repeat).state,'unavailable_or_mismatch');
+  const recovered=await runGithubReadback(repeat,withReader(good()));
+  assert.equal(observation(recovered).incident.state,'closed');
+  assert.equal(observation(recovered).state,'verified_current');
+  checkBlocked(recovered);
+});
+
+test('the elapsed time guard also rejects a result when the timer callback is delayed',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const r=await runGithubReadback(task,withReader(good([],answer=>{
+    t.mock.timers.setTime(now+6000);
+    return answer;
+  })));
+  assert.equal(observation(r).reason,'reader_timeout');
+  checkBlocked(r);
+});
+
+test('a caller cannot log a private message or fall back when the binding is missing',async()=>{
+  for (const reader of [undefined, {readCiAgents116:()=>{throw Error('PRIVATE_TEST_ERROR')}}]) {
+    let calls=0;
+    const result=await runGithubReadback(task,withReader(reader),()=>{calls++});
+    assert.equal(calls,0);
+    assert.equal(observation(result).reason,reader?'github_readback_failed':'reader_unavailable');
+    assert.equal(JSON.stringify(result).includes('PRIVATE_TEST_ERROR'),false);
+    checkBlocked(result);
+  }
+});
+
+function fixtureStore() {
+  const db=new DatabaseSync(':memory:');
+  const storage={sql:{exec(q,...args){
+    const st=db.prepare(q);
+    if (!/^\s*SELECT/i.test(q)) {st.run(...args);return {}}
+    const rows=st.all(...args);
+    return {toArray:()=>rows,one:()=>rows[0],[Symbol.iterator]:()=>rows[Symbol.iterator]()};
+  }},setAlarm:async()=>{}};
+  storage.sql.exec('CREATE TABLE processes (id TEXT PRIMARY KEY, replay TEXT UNIQUE, input TEXT, task TEXT, expires INTEGER)');
+  storage.sql.exec('INSERT INTO processes VALUES (?,?,?,?,?)',task.id,task.signalId,'fixture',JSON.stringify(task),Date.now()+86400000);
+  const run=async (e,post=true)=>{
+    const req=new Request('https://fixture.invalid/ci/task/'+task.id+(post?'/run':''),{method:post?'POST':'GET'});
+    return (await (await handleProcesses(req,storage,e)).json()).task;
+  };
+  return {db,run};
+}
+test('POST persists a timeout once, GET and late RPC preserve it',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now});
+  const {db,run}=fixtureStore();
+  try {
+    let release;
+    const pending=run(withReader({readCiAgents116:()=>new Promise(r=>{release=r})}));
+    t.mock.timers.tick(6000);
+    const result=await pending;
+    assert.equal(observation(result).reason,'reader_timeout');
+    release(await good().readCiAgents116());
+    await Promise.resolve();
+    assert.deepEqual(await run(env,false),result);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM processes').get().n,1);
+    checkBlocked(result);
+  } finally {db.close()}
+});
+test('overlapping POST cannot overwrite the newer failure with a late success',async()=>{
+  const {db,run}=fixtureStore();
+  try {
+    let release;
+    const pending=run(withReader({readCiAgents116:()=>new Promise(r=>{release=r})}));
+    const recent=await run(withReader({readCiAgents116:()=>{throw Error('reader_rate_limited')}}));
+    release(await good().readCiAgents116());
+    assert.deepEqual(await pending,recent);
+    assert.deepEqual(await run(env,false),recent);
+    assert.equal(observation(recent).reason,'reader_rate_limited');
+    checkBlocked(recent);
+  } finally {db.close()}
+});
+test('POST and GET cannot report fresh evidence after a clock jump',async t=>{
+  t.mock.timers.enable({apis:['Date'],now});
+  const {db,run}=fixtureStore();
+  try {
+    const result=await run(withReader(good([],answer=>{t.mock.timers.setTime(now+3600000);return answer})));
+    assert.equal(observation(result).reason,'reader_timeout');
+    assert.deepEqual(await run(env,false),result);
+    checkBlocked(result);
+  } finally {db.close()}
+});

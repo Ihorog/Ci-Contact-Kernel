@@ -65,3 +65,11 @@ test("only the actual local outcome can satisfy a supported policy", () => {
     assert.deepEqual(task.verificationResults.map(r => [r.verifierId, r.status]), [["result_outcome", "pass"]]);
   }
 });
+
+test("Ci Point retains unverified status and denies execution for an unknown intent", () => {
+  const task = execute({ source: "ci-point", message: "What time is it?" }, "signal");
+  blocked(task);
+  assert.match(task.permissionDecision, /^BLOCKED:/);
+  assert.deepEqual(task.verification, { status: "unverified", method: "classification_only" });
+  assert.equal(task.approvalState, null);
+});

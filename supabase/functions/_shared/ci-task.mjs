@@ -200,7 +200,12 @@ function classifyTask(payload, source, resolveGrants) {
   let verification;
   let nextSuggestedAction;
 
-  if (!permission.allowed) {
+  if (classification === "unknown") {
+    // Deny execution, but do not mistake an unclassified signal for a denied approval.
+    result = { outcome: "pending", message: "No verified executor result." };
+    verification = { status: "unverified", method: "classification_only" };
+    nextSuggestedAction = "Resolve the operation before execution.";
+  } else if (!permission.allowed) {
     result = { outcome: "blocked", message: "Execution prevented by permission gate." };
     verification = { status: "blocked", method: "manual_confirmation_required" };
     nextSuggestedAction = "Provide the required explicit permission and create a new task.";
@@ -217,7 +222,7 @@ function classifyTask(payload, source, resolveGrants) {
     nextSuggestedAction = "Delegate execution to an authorized service and verify its result.";
   } else if (!verifiable) {
     result = { outcome: "pending", message: "No verified executor result." };
-    verification = { status: "unverified", method: classification === "unknown" ? "classification_only" : "missing_evidence" };
+    verification = { status: "unverified", method: "missing_evidence" };
     nextSuggestedAction = "Await an authorized executor.";
   } else {
     result = { outcome: "ok", scope: "classification", message: "Signal classified locally." };

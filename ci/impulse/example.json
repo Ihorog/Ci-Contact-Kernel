@@ -1,0 +1,74 @@
+{
+  "schema": "CI-IMPULSE-001/1.1",
+  "space": "1",
+  "id": "demo-phone-42",
+  "owner_ref": "demo-owner",
+  "source": "phone",
+  "actor_ref": "owner",
+  "kind": "decision",
+  "basis_ref": "demo",
+  "intent": {
+    "target": "meeting-12",
+    "action": "reschedule",
+    "expected": "start-14h",
+    "scope": "global",
+    "data_ref": "local:42"
+  },
+  "clock": {
+    "origin": "2026-12-27T08:00:00Z",
+    "received": null,
+    "executed": null,
+    "registered": null,
+    "quality": "trusted"
+  },
+  "context": {
+    "base_version": "7",
+    "parents": [],
+    "dependencies": [],
+    "policy": "demo"
+  },
+  "validity": {
+    "deadline": null,
+    "condition_ref": "demo",
+    "cancelled": false,
+    "reconfirm": false
+  },
+  "authority": {
+    "responsible": "operator",
+    "competence": "calendar.write",
+    "level": "P4",
+    "intake_ref": "demo",
+    "execution_ref": null
+  },
+  "route": {
+    "visited": [],
+    "limit": 5,
+    "reply_to": "phone"
+  },
+  "execution": {
+    "key": "demo-phone-42.move",
+    "status": "none",
+    "receipt": null
+  },
+  "chronology": {
+    "epoch": null,
+    "sequence": null,
+    "receipt": null
+  },
+  "evidence": {
+    "verifier": null,
+    "readback": null,
+    "neuro_ack": null,
+    "required": [
+      "phone"
+    ],
+    "acks": {}
+  },
+  "lifecycle": {
+    "state": "RECEIVED",
+    "reason": null,
+    "resume": null,
+    "version": 1,
+    "tombstone": null
+  }
+}

@@ -38,7 +38,7 @@ async function jsonGet(fetcher, url, signal) {
   for (const chunk of chunks) { data.set(chunk, offset); offset += chunk.byteLength; }
   return JSON.parse(new TextDecoder().decode(data));
 }
-async function observeFile(fetcher, ref, policy, signal) {
+async function readFile(fetcher, ref, signal) {
   if (!sha40(ref)) throw new Error('github_invalid_ref');
   const obj = await jsonGet(fetcher, API + '/contents/AGENTS.md?ref=' + ref, signal);
   if (obj?.path !== 'AGENTS.md' || obj.type !== 'file' || obj.encoding !== 'base64' ||
@@ -50,9 +50,14 @@ async function observeFile(fetcher, ref, policy, signal) {
   const prefix = new TextEncoder().encode('blob ' + bytes.byteLength + '\0');
   const git = new Uint8Array(prefix.length + bytes.length); git.set(prefix); git.set(bytes, prefix.length);
   const [blob, digest] = await Promise.all([crypto.subtle.digest('SHA-1', git), crypto.subtle.digest('SHA-256', bytes)]);
-  if (hex(blob) !== obj.sha || obj.sha !== policy.blob_sha || hex(digest) !== policy.content_sha256 ||
+  if (hex(blob) !== obj.sha) throw new Error('github_revision_mismatch');
+  return { bytes, receipt: { blob_sha: obj.sha, content_sha256: hex(digest) } };
+}
+async function observeFile(fetcher, ref, policy, signal) {
+  const { bytes, receipt } = await readFile(fetcher, ref, signal);
+  if (receipt.blob_sha !== policy.blob_sha || receipt.content_sha256 !== policy.content_sha256 ||
       !new TextDecoder().decode(bytes).includes('§' + policy.revision)) throw new Error('github_revision_mismatch');
-  return { blob_sha: obj.sha, content_sha256: hex(digest) };
+  return receipt;
 }
 const allowedErrors = new Set(['github_rate_or_access_limited','github_unavailable','github_invalid_response','github_response_oversize',
   'github_invalid_ref','github_invalid_file','github_size_mismatch','github_revision_mismatch']);
@@ -100,4 +105,44 @@ export function projectGithubReadback(task, env = {}, now = Date.now()) {
   return { ...task, status: 'BLOCKED', result: { ...task.result, acceptance_verified: false,
     github_source_observation: { ...obs, state: 'no_current_telemetry', reason: 'observation_expired_or_policy_changed',
       projected_at: new Date(now).toISOString() } } };
+}
+
+// A separate result from CI-DEP-015. Completing a comparison does not attest
+// publication, deployment or receipt by any node. No user URL or headers.
+export async function compareInstructions(task, env, fetcher = globalThis.fetch) {
+  const p = env.CI_INSTRUCTION_COMPARISON;
+  const blocked = reason => ({
+    ...task, status: 'BLOCKED', updatedAt: new Date().toISOString(),
+    result: { outcome: 'blocked', reason }, verification: { status: 'blocked', method: reason },
+    verificationResults: [], nextSuggestedAction: 'Check the comparison policy and source availability.',
+  });
+  if (!p || p.signal_id !== task.signalId || !token(p.signal_id) || task.payload?.signalId !== task.signalId ||
+      p.action !== task.requestedAction || p.action !== 'compare_ci_instructions' ||
+      p.approval_state !== 'approved' || !token(p.approval_ref) ||
+      !sha40(p.base_sha) || !sha40(p.accepted_commit_sha) || !sha40(p.blob_sha) ||
+      !sha64(p.content_sha256) || !/^\d+\.\d+$/.test(p.revision) ||
+      task.classification !== 'task' || task.executionCenter !== 'ai' || task.targetNode !== 'ci.ai.node' ||
+      task.status !== 'PENDING' || task.verification?.method !== 'awaiting_executor' ||
+      task.permissionLevel !== 'L1_DRAFT' || task.permissionDecision !== 'ALLOWED: Low-risk permission level.' ||
+      task.completionPolicy !== 'all_verifiers' || task.requiredVerifiers?.length !== 1 ||
+      task.requiredVerifiers[0] !== 'github_instruction_comparison') return blocked('comparison_not_authorized');
+  try {
+    const signal = AbortSignal.timeout(10000);
+    const accepted = await observeFile(fetcher, p.accepted_commit_sha, p, signal);
+    const { receipt: base } = await readFile(fetcher, p.base_sha, signal);
+    const timestamp = new Date().toISOString();
+    const evidence = {
+      task_id: task.id, source: 'github_public_contents_api', path: 'AGENTS.md',
+      accepted: { commit: p.accepted_commit_sha, ...accepted },
+      base: { commit: p.base_sha, ...base },
+      identical: accepted.content_sha256 === base.content_sha256,
+    };
+    return { ...task, status: 'COMPLETED', approvalState: 'approved', updatedAt: timestamp,
+      result: { outcome: 'ok', scope: 'comparison_only', identical: evidence.identical },
+      verification: { status: 'verified', method: 'github_instruction_comparison' },
+      verificationResults: [{ verifierId: 'github_instruction_comparison', status: 'pass', timestamp, evidence }],
+      verificationAttempt: 1, nextSuggestedAction: null };
+  } catch (err) {
+    return blocked(allowedErrors.has(err?.message) ? err.message : 'github_readback_failed');
+  }
 }

@@ -1,0 +1,689 @@
+{
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "CI-IMPULSE-001/1.1"
+    },
+    "space": {
+      "const": "1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "owner_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1
+    },
+    "actor_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "message",
+        "observation",
+        "hypothesis",
+        "forecast",
+        "decision",
+        "fact",
+        "result"
+      ]
+    },
+    "basis_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "intent": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "enum": [
+            "local",
+            "global"
+          ]
+        },
+        "data_ref": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "target",
+        "action",
+        "expected",
+        "scope",
+        "data_ref"
+      ],
+      "additionalProperties": false
+    },
+    "clock": {
+      "type": "object",
+      "properties": {
+        "origin": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        "received": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "executed": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registered": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "quality": {
+          "enum": [
+            "trusted",
+            "uncertain"
+          ]
+        }
+      },
+      "required": [
+        "origin",
+        "received",
+        "executed",
+        "registered",
+        "quality"
+      ],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "base_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parents": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "policy": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "base_version",
+        "parents",
+        "dependencies",
+        "policy"
+      ],
+      "additionalProperties": false
+    },
+    "validity": {
+      "type": "object",
+      "properties": {
+        "deadline": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "Z$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "condition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cancelled": {
+          "type": "boolean"
+        },
+        "reconfirm": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deadline",
+        "condition_ref",
+        "cancelled",
+        "reconfirm"
+      ],
+      "additionalProperties": false
+    },
+    "authority": {
+      "type": "object",
+      "properties": {
+        "responsible": {
+          "type": "string",
+          "minLength": 1
+        },
+        "competence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "level": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2",
+            "P3",
+            "P4",
+            "P5"
+          ]
+        },
+        "intake_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "execution_ref": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "responsible",
+        "competence",
+        "level",
+        "intake_ref",
+        "execution_ref"
+      ],
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "object",
+      "properties": {
+        "visited": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "reply_to": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "visited",
+        "limit",
+        "reply_to"
+      ],
+      "additionalProperties": false
+    },
+    "execution": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "none",
+            "reserved",
+            "unknown",
+            "applied",
+            "verified"
+          ]
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "status",
+        "receipt"
+      ],
+      "additionalProperties": false
+    },
+    "chronology": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receipt": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "epoch",
+        "sequence",
+        "receipt"
+      ],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "verifier": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "readback": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "neuro_ack": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "required": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "acks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "verifier",
+        "readback",
+        "neuro_ack",
+        "required",
+        "acks"
+      ],
+      "additionalProperties": false
+    },
+    "lifecycle": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "RECEIVED",
+            "WAIT",
+            "REVIEW",
+            "READY",
+            "RECONCILE",
+            "LOCAL_OK",
+            "SYNC",
+            "DONE",
+            "DENIED",
+            "EXPIRED",
+            "CANCELLED",
+            "REVOKED"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "tombstone": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "resume",
+        "version",
+        "tombstone"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schema",
+    "space",
+    "id",
+    "owner_ref",
+    "source",
+    "actor_ref",
+    "kind",
+    "basis_ref",
+    "intent",
+    "clock",
+    "context",
+    "validity",
+    "authority",
+    "route",
+    "execution",
+    "chronology",
+    "evidence",
+    "lifecycle"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "WAIT",
+                  "REVIEW",
+                  "RECONCILE"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "reason": {
+                "type": "string",
+                "minLength": 1
+              },
+              "resume": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "DONE",
+                  "LOCAL_OK"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "execution": {
+            "properties": {
+              "status": {
+                "const": "verified"
+              },
+              "receipt": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "evidence": {
+            "properties": {
+              "verifier": {
+                "type": "string",
+                "minLength": 1
+              },
+              "readback": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "authority": {
+            "properties": {
+              "execution_ref": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "clock": {
+            "properties": {
+              "executed": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "DONE"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "chronology": {
+            "properties": {
+              "epoch": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "receipt": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "clock": {
+            "properties": {
+              "registered": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              }
+            }
+          },
+          "evidence": {
+            "properties": {
+              "neuro_ack": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "validity": {
+            "properties": {
+              "cancelled": {
+                "const": false
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "REVOKED"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "lifecycle": {
+            "properties": {
+              "tombstone": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

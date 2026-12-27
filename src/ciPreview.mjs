@@ -89,10 +89,56 @@ except Exception: out["groq_reported"]=None
 print(json.dumps(out))
 PY`;
 
+function policyFor(env,id) {
+  const raw=env.CI_PREVIEW_POLICY;
+  const policies=typeof raw==='string' ? JSON.parse(raw) : raw;
+  return policies?.[id];
+}
+
+// Called only inside the private MCP Durable Object. Receipt authority is the
+// server-side policy. A caller can reference a decision but never supply it.
+export function approvePreview(args,storage,env) {
+  if(env.CI_STAGE!=='preview'||env.CI_PREVIEW_APPROVAL!=='enabled'||
+     Object.keys(args).sort().join()!=='receipt_id,task_id'||
+     typeof args.task_id!=='string'||!/^[a-f0-9-]{36}$/.test(args.task_id)||
+     typeof args.receipt_id!=='string'||!/^[a-zA-Z0-9_:-]{16,160}$/.test(args.receipt_id)) return;
+  const sql=storage.sql;
+  return storage.transactionSync(()=>{
+    const row=sql.exec('SELECT input, task, expires FROM processes WHERE id = ?',args.task_id).toArray()[0];
+    if(!row||row.expires<=Date.now()) return;
+    const t=JSON.parse(row.task), p=policyFor(env,t.id), route=routePreview(t);
+    if(!route||!p||p.environment!=='preview'||p.principal!=='owner'||p.new_permissions!==false||
+       p.operation_id!==args.task_id||t.id!==args.task_id||p.signal_id!==t.signalId||
+       p.route!==route||p.revision!==t.updatedAt||p.input_sha256!==row.input||
+       !/^[a-f0-9]{64}$/.test(row.input)||p.approval_ref!==args.receipt_id||
+       p.approval_state!=='approved'||!Number.isFinite(p.expires)||p.expires<=Date.now()||
+       p.expires>row.expires||p.max_usd!==0||t.status!=='BLOCKED'||t.approvalState!=='required'||
+       t.approvalId||t.approvalPolicy||t.checkpointId||t.attemptedAt||
+       !['safe_stub','preview_policy_required','preview_denied'].includes(t.verification?.method)||
+       t.completionPolicy!=='all_verifiers'||JSON.stringify(t.requiredVerifiers)!=='["result_outcome"]') return;
+    sql.exec('CREATE TABLE IF NOT EXISTS approval_uses (receipt TEXT PRIMARY KEY, task_id TEXT UNIQUE, expires INTEGER)');
+    sql.exec('DELETE FROM approval_uses WHERE expires <= ?',Date.now());
+    if(sql.exec('SELECT receipt FROM approval_uses WHERE receipt = ?',args.receipt_id).toArray().length) return;
+    sql.exec('INSERT INTO approval_uses VALUES (?,?,?)',args.receipt_id,t.id,row.expires);
+    t.approvalState='approved';
+    t.checkpointId=crypto.randomUUID();
+    t.approvedRevision=t.updatedAt;
+    t.updatedAt=new Date().toISOString();
+    t.verification={status:'blocked',method:'preview_approved'};
+    t.result={outcome:'awaiting_execution'};
+    t.nextSuggestedAction='Run separately with an active execution policy.';
+    sql.exec('UPDATE processes SET task = ? WHERE id = ?',JSON.stringify(t),t.id);
+    const saved=JSON.parse(sql.exec('SELECT task FROM processes WHERE id = ?',t.id).one().task);
+    if(saved.approvalState!=='approved'||saved.checkpointId!==t.checkpointId||saved.status!=='BLOCKED')
+      throw Error('approval readback failed');
+    return {status:'APPROVAL_VERIFIED',task_id:t.id,checkpoint_id:t.checkpointId,executed:false};
+  });
+}
+
 export async function runPreview(task,env,storage) {
   const route=routePreview(task);
   if(env.CI_STAGE!=='preview'||!route||task.status!=='BLOCKED'||task.attemptedAt||
-     !['safe_stub','preview_policy_required','preview_denied'].includes(task.verification.method)) return task;
+     !['safe_stub','preview_policy_required','preview_denied','preview_approved'].includes(task.verification.method)) return task;
   function record(status,method,evidence={}) {
     const now=new Date().toISOString();
     task.updatedAt=now;
@@ -104,24 +150,29 @@ export async function runPreview(task,env,storage) {
     return task;
   }
   const fail=reason=>record('BLOCKED','preview_denied',{reason});
-  let policies=env.CI_PREVIEW_POLICY;
-  if(typeof policies==='string') {
-    try { policies=JSON.parse(policies); } catch { return fail('invalid_server_policy'); }
+  let policy;
+  try {policy=policyFor(env,task.id);} catch {return fail('invalid_server_policy');}
+  const confirmed=task.approvedRevision || env.CI_PREVIEW_APPROVAL==='enabled' || policy?.environment==='preview';
+  if(confirmed) {
+    if(env.CI_PREVIEW_APPROVAL!=='enabled'||!task.approvedRevision||task.approvalState!=='approved'||
+       !task.checkpointId||policy?.revision!==task.approvedRevision||policy.environment!=='preview'||
+       policy.principal!=='owner'||policy.new_permissions!==false||policy.execute!==true||
+       !storage.sql.exec('SELECT receipt FROM approval_uses WHERE task_id=? AND receipt=? AND expires>?',
+          task.id,policy.approval_ref,Date.now()).toArray().length) return task;
   }
-  const policy=policies?.[task.id];
   const row=storage.sql.exec('SELECT input FROM processes WHERE id = ?',task.id).one();
   if(!policy||policy.approval_state!=='approved'||typeof policy.approval_ref!=='string'||!policy.approval_ref.trim()||
      policy.operation_id!==task.id||policy.signal_id!==task.signalId||policy.route!==route||
      !/^[a-f0-9]{64}$/.test(row.input)||policy.input_sha256!==row.input||
      !Number.isFinite(policy.expires)||policy.expires<=Date.now()||policy.max_usd!==0||
-     task.approvalPolicy||!((task.approvalState==='required' && !task.checkpointId && !task.approvalId) ||
+     task.approvalPolicy||!confirmed && !((task.approvalState==='required' && !task.checkpointId && !task.approvalId) ||
        (task.approvalState==='approved' && (task.checkpointId || task.approvalId)===policy.approval_ref &&
         (!task.approvalId || task.approvalId===policy.approval_ref)))||
      task.completionPolicy!=='all_verifiers'||JSON.stringify(task.requiredVerifiers)!=='["result_outcome"]')
     return fail('server_policy_required');
   const send=async(url,options,nonce)=>{
     if(policy.expires<=Date.now()) return fail('expired');
-    task.approvalState='approved'; task.approvalRef=policy.approval_ref;
+    task.approvalState='approved'; if(!confirmed) task.approvalRef=policy.approval_ref;
     task.attemptedAt=new Date().toISOString();
     task.nonce=nonce;
     record('PENDING','dispatch_uncertain');
@@ -141,7 +192,7 @@ export async function runPreview(task,env,storage) {
       const result=await telegram(env,fail,record,policy);
       if(result.verification.method==='telegram_readback'){
         task.approvalState='approved';
-        task.approvalRef=policy.approval_ref;
+        if(!confirmed) task.approvalRef=policy.approval_ref;
         storage.sql.exec('UPDATE processes SET task = ? WHERE id = ?',JSON.stringify(task),task.id);
       }
       return result;

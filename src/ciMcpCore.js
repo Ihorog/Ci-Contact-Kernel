@@ -105,6 +105,14 @@ function writeTool(name, title, description, inputSchema, { idempotent = false, 
   };
 }
 
+const APPROVE_TOOL = writeTool('ci_approve', 'Confirm private Preview task',
+  'Consume a server-issued Preview receipt for one task. Never runs the task or grants permissions.',
+  { type: 'object', additionalProperties: false, required: ['task_id', 'receipt_id'],
+    properties: {
+      task_id: { type: 'string', pattern: '^[a-f0-9-]{36}$' },
+      receipt_id: { type: 'string', pattern: '^[a-zA-Z0-9_:-]{16,160}$' }
+    } });
+
 const READ_TOOLS = [
   readTool(
     'ci_status',
@@ -360,11 +368,13 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
 
   const writeAuthorized = ownerAuthorized === true || await canWrite(headers, env);
 
+  const approvalEnabled = ownerAuthorized === true && env.CI_STAGE === 'preview'
+    && env.CI_PREVIEW_APPROVAL === 'enabled' && !!env.CI_LINK_SNAPSHOTS && fetchImpl !== globalThis.fetch;
   if (method === 'tools/list') {
     return {
       httpStatus: 200,
       response: jsonRpcResult(id, {
-        tools: writeAuthorized ? [...READ_TOOLS, ...WRITE_TOOLS] : READ_TOOLS,
+        tools: writeAuthorized ? [...READ_TOOLS, ...WRITE_TOOLS, ...(approvalEnabled ? [APPROVE_TOOL] : [])] : READ_TOOLS,
       }),
     };
   }
@@ -374,6 +384,22 @@ async function handleCiMcpMessage({ message, headers, env = {}, fetchImpl = glob
     const args = message.params?.arguments && typeof message.params.arguments === 'object'
       ? message.params.arguments
       : {};
+    if (name === 'ci_execute' && env.CI_STAGE === 'preview' && env.CI_PREVIEW_APPROVAL === 'enabled' && !approvalEnabled)
+      return {httpStatus:200,response:jsonRpcResult(id,toolResult({error:'owner_required'},true))};
+    if (name === 'ci_approve' && approvalEnabled) {
+      if (Object.keys(args).sort().join() !== 'receipt_id,task_id' ||
+          typeof args.task_id !== 'string' || !/^[a-f0-9-]{36}$/.test(args.task_id) ||
+          typeof args.receipt_id !== 'string' || !/^[a-zA-Z0-9_:-]{16,160}$/.test(args.receipt_id)) {
+        return { httpStatus: 200, response: jsonRpcError(id, -32602, 'Invalid approval arguments') };
+      }
+      try {
+        const result = await controlPlaneRequest({fetchImpl, baseUrl, path: '/ci/preview/approve',
+          method: 'POST', body: { task_id: args.task_id, receipt_id: args.receipt_id }});
+        if (result.ok && result.data?.status === 'APPROVAL_VERIFIED' && result.data.task_id === args.task_id)
+          return {httpStatus: 200, response: jsonRpcResult(id, toolResult(result.data))};
+      } catch { /* Fail closed without leaking policy or receipt data. */ }
+      return {httpStatus: 200, response: jsonRpcResult(id, toolResult({error:'approval_denied'}, true))};
+    }
     const known = [...READ_TOOLS, ...WRITE_TOOLS].some((tool) => tool.name === name);
     if (!known) {
       return { httpStatus: 200, response: jsonRpcError(id, -32602, `Unknown tool: ${name || '(empty)'}`) };

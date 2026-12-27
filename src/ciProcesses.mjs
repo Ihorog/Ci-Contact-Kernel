@@ -1,7 +1,7 @@
 import { execute } from '../supabase/functions/_shared/ci-task.mjs';
 import { isGithubReadbackAuthorized, projectGithubReadback, runGithubReadback } from './ciInstructionGithub.mjs';
 
-import { routePreview, runPreview } from './ciPreview.mjs';
+import { approvePreview, routePreview, runPreview } from './ciPreview.mjs';
 
 const retention = 7 * 24 * 3600 * 1000;
 const reply = (body, status = 200) => Response.json(body, { status });
@@ -42,6 +42,13 @@ export async function handleProcesses(request, storage, env = {}) {
   sql.exec('CREATE TABLE IF NOT EXISTS processes (id TEXT PRIMARY KEY, replay TEXT UNIQUE, input TEXT, task TEXT, expires INTEGER)');
   sql.exec('CREATE INDEX IF NOT EXISTS process_expiry ON processes(expires)');
   const next = pruneProcesses(storage);
+  if (pathname === '/ci/preview/approve' && request.method === 'POST') {
+    try {
+      const result = approvePreview(await request.json(), storage, env);
+      if (result) return reply(result);
+    } catch { /* No policy or storage details on denial. */ }
+    return reply({error:'approval_denied'},403);
+  }
   if (pathname === '/ci/signal' && request.method === 'POST') {
     const signal = await request.json();
     // Object key order can change across reconnects. Preserve array order.

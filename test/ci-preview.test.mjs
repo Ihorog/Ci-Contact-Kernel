@@ -23,7 +23,12 @@ function setup(t){
  const env={CI_STAGE:'preview',CI_PREVIEW_POLICY:{}};
  const call=async(path,data)=> (await (await handleProcesses(new Request('https://test.invalid/ci/'+path,
    {method:'POST',body:JSON.stringify(data)}),storage,env)).json()).task;
- return {db,env,call};
+ storage.transactionSync=fn=>{
+   db.exec('BEGIN');
+   try {const result=fn();db.exec('COMMIT');return result;}
+   catch(error){db.exec('ROLLBACK');throw error;}
+ };
+ return {db,env,call,storage};
 }
 for(const [i,example] of examples.entries()) test(routes[i]+' preview gate and delivery',async t=>{
  const {db,env,call}=setup(t);
@@ -67,4 +72,51 @@ for(const [i,example] of examples.entries()) test(routes[i]+' preview gate and d
  assert.equal(out.verification.method,i===2?'telegram_readback':'awaiting_readback');
  if(i===2) assert.equal(out.result.evidence.reason,'forwarding_unverified');
  assert.deepEqual(await run(),out);assert.equal(n,i===2?3:1);
+});
+
+import mcp from '../src/ciMcpCore.js';
+for(const [i,example] of examples.entries()) test(routes[i]+' private MCP approval only',async t=>{
+ const {db,env,call,storage}=setup(t);
+ Object.assign(env,{CI_PREVIEW_APPROVAL:'enabled',CI_LINK_SNAPSHOTS:{}});
+ let network=0;
+ t.mock.method(globalThis,'fetch',async()=>{network++;throw Error('unexpected external call')});
+ const rpc=async(method,args,ownerAuthorized=true)=>(await mcp.handleCiMcpMessage({
+   message:{jsonrpc:'2.0',id:1,method,params:{name:'ci_approve',arguments:args}},
+   env,headers:{},ownerAuthorized,baseUrl:'https://preview.invalid',
+   fetchImpl:(url,init)=>handleProcesses(new Request(url,init),storage,env)
+ })).response;
+ const visible=async owner=>(await rpc('tools/list',{},owner)).result.tools.some(x=>x.name==='ci_approve');
+ assert.equal(await visible(false),false);
+ env.CI_STAGE='production';assert.equal(await visible(true),false);
+ env.CI_STAGE='preview';assert.equal(await visible(true),true);
+ const task=await call('signal',{...example,signalId:'approval-'+i});
+ const input={task_id:task.id,receipt_id:crypto.randomUUID()};
+ const approve=async()=> (await rpc('tools/call',input)).result;
+ assert.ok((await rpc('tools/call',input,false)).error);
+ assert.ok((await rpc('tools/call',{...input,approved:true})).error);
+ assert.equal((await approve()).isError,true);
+ const policy={operation_id:task.id,signal_id:task.signalId,route:routes[i],environment:'preview',
+   principal:'owner',revision:task.updatedAt,new_permissions:false,approval_state:'approved',
+   approval_ref:input.receipt_id,input_sha256:db.prepare('SELECT input FROM processes').get().input,
+   expires:Date.now()+60000,max_usd:0,execute:false};
+ for(const diff of [{principal:'other'},{input_sha256:'other'},{expires:0},{revision:'old'},
+    {new_permissions:true},{max_usd:1},{approval_ref:crypto.randomUUID()},{environment:'production'}]){
+   env.CI_PREVIEW_POLICY[task.id]={...policy,...diff};
+   assert.equal((await approve()).isError,true);
+ }
+ env.CI_PREVIEW_POLICY[task.id]=policy;
+ const run=()=>call('task/'+task.id+'/run',{});
+ assert.equal((await run()).approvalState,'required');
+ db.exec("CREATE TRIGGER fail_write BEFORE UPDATE ON processes BEGIN SELECT RAISE(ABORT,'test'); END");
+ assert.equal((await approve()).isError,true);
+ db.exec('DROP TRIGGER fail_write');
+ const result=(await approve()).structuredContent;
+ assert.equal(result.status,'APPROVAL_VERIFIED');assert.equal(result.executed,false);
+ assert.equal((await approve()).isError,true);
+ const persisted=await run();
+ assert.equal(persisted.approvalState,'approved');
+ assert.equal(persisted.checkpointId,result.checkpoint_id);
+ assert.equal(persisted.status,'BLOCKED');
+ assert.ok(!JSON.stringify(persisted).includes(input.receipt_id));
+ assert.equal(network,0);
 });

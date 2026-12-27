@@ -1,5 +1,5 @@
-import { execute } from '../supabase/functions/_shared/ci-task.mjs';
-import { isGithubReadbackAuthorized, projectGithubReadback, runGithubReadback } from './ciInstructionGithub.mjs';
+import { execute, COMPARE, isInstructionComparison } from '../supabase/functions/_shared/ci-task.mjs';
+import { compareInstructions, isGithubReadbackAuthorized, projectGithubReadback, runGithubReadback } from './ciInstructionGithub.mjs';
 
 const retention = 7 * 24 * 3600 * 1000;
 const reply = (body, status = 200) => Response.json(body, { status });
@@ -73,8 +73,15 @@ export async function handleProcesses(request, storage, env = {}) {
     const row = sql.exec('SELECT task FROM processes WHERE id = ?', match[1]).toArray()[0];
     if (!row) return reply({ error: 'Task not found' }, 404);
     const task = JSON.parse(row.task);
-    if (!match[2] || !isGithubReadbackAuthorized(task, env)) return reply({ task: projectGithubReadback(task, env) });
-    const updated = await runGithubReadback(task, env);
+    if (!match[2]) return reply({ task: projectGithubReadback(task, env) });
+    let updated;
+    if (task.requestedAction === COMPARE && isInstructionComparison(task.payload)) {
+      if (task.status !== 'PENDING') return reply({ task });
+      updated = await compareInstructions(task, env);
+    } else {
+      if (!isGithubReadbackAuthorized(task, env)) return reply({ task: projectGithubReadback(task, env) });
+      updated = await runGithubReadback(task, env);
+    }
     sql.exec('UPDATE processes SET task = ? WHERE id = ?', JSON.stringify(updated), task.id);
     return reply({ task: updated });
   }

@@ -55,15 +55,20 @@ function signalText(payload) {
   return `${direct} ${serialized}`.toLowerCase();
 }
 
-function classify(payload) {
-  const direct = String(payload.classification || payload.type || "").toLowerCase();
-  if (Object.hasOwn(ROUTES, direct)) return direct;
+export const COMPARE = "compare_ci_instructions";
+const compareFields = new Set(["signalId", "source", "type", "classification", "requestedAction"]);
+export function isInstructionComparison(payload) {
+  return payload?.requestedAction === COMPARE && payload.type === "task" &&
+    (payload.classification === undefined || payload.classification === "task") &&
+    typeof payload.signalId === "string" && /^[a-zA-Z0-9._:-]{1,128}$/.test(payload.signalId) &&
+    Object.keys(payload).every(key => compareFields.has(key));
+}
 
-  const text = signalText(payload);
+function infer(text, payload) {
   if (/\b(deploy|deployment|release)\b|депло|розгорн|реліз/.test(text)) return "deploy_action";
   if (/\b(repo|repository|branch|commit|pull request|git push|github)\b|репозитор|гілк|коміт|пуш/.test(text)) return "repo_action";
   if (/\b(device|hardware|sensor|camera)\b|пристр|обладнан|сенсор|камер/.test(text)) return "device_action";
-  if (/\b(service action|external api|call api|webhook post|supabase|vercel)\b|сервіс|вебхук|апі/.test(text)) return "service_action";
+  if (/\b(service action|external api|call api|webhook post|supabase|vercel)\b|сервіс|вебхук|(?:^|[^\p{L}\p{N}])(?:апі|api)(?![\p{L}\p{N}])/u.test(text)) return "service_action";
   if (/\b(human|approve|review)\b|людин|погоджен|схвал/.test(text)) return "human_action";
   if (/\b(remember|memory|recall)\b|пам['’]?ят|запам/.test(text)) return "memory";
   if (/\b(event|trigger|webhook)\b|поді|тригер/.test(text) || payload.event) return "event";
@@ -73,9 +78,48 @@ function classify(payload) {
   return "unknown";
 }
 
-function permissionFor(classification, payload) {
+const ACTIONS = new Map([
+  ["repo", "repo_action"], ["repository", "repo_action"], ["service", "service_action"],
+  ["external_api", "service_action"], ["deploy", "deploy_action"], ["device", "device_action"],
+  ["human", "human_action"], ["approve", "human_action"],
+  ...Object.keys(ROUTES).filter(k => SENSITIVE_CENTERS.has(ROUTES[k].executionCenter)).map(k => [k, k]),
+]);
+function classify(payload, source) {
+  if (payload.requestedAction === COMPARE) return isInstructionComparison(payload) ? "task" : "unknown";
+  const claims = new Set();
+  const envelope = source === "task" && payload.type === "task";
+  if (Object.hasOwn(payload, "classification")) {
+    const name = typeof payload.classification === "string" && payload.classification.toLowerCase();
+    if (!Object.hasOwn(ROUTES, name)) return "unknown";
+    claims.add(name);
+  }
+  const type = typeof payload.type === "string" && payload.type.toLowerCase();
+  if (!envelope && Object.hasOwn(ROUTES, type)) claims.add(type);
+  for (const key of ["action", "requestedAction"]) {
+    if (!Object.hasOwn(payload, key)) continue;
+    const value = payload[key];
+    if (value === "read_only" && claims.has("task")) continue; // existing CI-DEP-015
+    const name = typeof value === "string" && ACTIONS.get(value.trim().toLowerCase());
+    if (!name) return "unknown";
+    claims.add(name);
+  }
+  for (const key of ["message", "command", "text"]) {
+    if (payload[key] == null) continue;
+    if (typeof payload[key] !== "string") return "unknown";
+    const hint = infer(payload[key].toLowerCase().replace(/[_-]/g, " "), {});
+    if (ROUTES[hint].permissionLevel && hint !== "task") claims.add(hint);
+  }
+  if (envelope && ![...claims].some(name => name !== "task" && ROUTES[name].permissionLevel)) claims.add("task");
+  if (claims.size > 1) return "unknown";
+  const name = [...claims][0] || infer(signalText(payload), payload);
+  if (["targetNode","executionCenter"].some(k => Object.hasOwn(payload,k) && payload[k] !== ROUTES[name][k])) return "unknown";
+  return name;
+}
+
+function permissionFor(classification, payload, resolveGrants) {
   const minimum = ROUTES[classification].permissionLevel || "L0_READ";
-  const { permissionLevel: level = minimum, permissions } = payload;
+  const { permissionLevel: level = minimum } = payload;
+  if (classification === "unknown") return { level: minimum, allowed: false, decision: "BLOCKED: Unknown or conflicting action." };
   if (typeof level !== "string" ||
       (level !== "L0_READ" && level !== "L1_DRAFT" && !Object.hasOwn(ELEVATED_PERMISSIONS, level))) {
     return { level: minimum, allowed: false, decision: "BLOCKED: Unknown permission level." };
@@ -92,7 +136,14 @@ function permissionFor(classification, payload) {
     };
   }
 
-  const granted = key => Object.hasOwn(permissions ?? {}, key) && permissions[key] === true;
+  let permissions;
+  try {
+    permissions = resolveGrants?.(Object.freeze({ classification, level, signalId: payload.signalId,
+      targetNode: ROUTES[classification].targetNode, action: payload.requestedAction ?? payload.action ?? classification }));
+  } catch { /* No server decision means no authority. */ }
+  const granted = key => permissions !== null && typeof permissions === "object" &&
+    !Array.isArray(permissions) && [Object.prototype, null].includes(Object.getPrototypeOf(permissions)) &&
+    Object.getOwnPropertyDescriptor(permissions, key)?.value === true;
   const required = ELEVATED_PERMISSIONS[minimum];
   if (required && level !== minimum && !granted(required.key)) {
     return { level, allowed: false, decision: `BLOCKED: ${required.missing}` };
@@ -115,14 +166,34 @@ function canVerifyLocally(policy, required) {
   return policy === "all_verifiers" && required.every(id => id === "result_outcome");
 }
 
-export function execute(payload, source) {
+// Only the server may bind a grant resolver. The default entry has no write grants.
+export function createTaskExecutor(resolveGrants) {
+  return (payload, source) => classifyTask(payload, source, resolveGrants);
+}
+export const execute = createTaskExecutor();
+
+function classifyTask(payload, source, resolveGrants) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {};
   const timestamp = new Date().toISOString();
-  const classification = classify(payload);
+  let classification = classify(payload, source);
+  const local = ["event", "memory", "fact"].includes(classification);
+  if (local) {
+    const inertContext = source === "ciopen.webhook" && payload.type === "webhook" &&
+      payload.context && Object.getPrototypeOf(payload.context) === Object.prototype &&
+      !Object.keys(payload.context).length;
+    if (["action", "requestedAction", "command", "operation", "actions", "operations", "requested_action"]
+        .some(k => Object.hasOwn(payload, k)) ||
+        (Object.hasOwn(payload, "queue") && typeof payload.queue !== "boolean") ||
+        (Object.hasOwn(payload, "context") && !inertContext && payload.type === "webhook") ||
+        (source === "task" && payload.type === "task")) classification = "unknown";
+  }
+  const comparison = classification === "task" && isInstructionComparison(payload);
   const route = ROUTES[classification] || ROUTES.unknown;
-  const permission = permissionFor(classification, payload);
+  const permission = permissionFor(classification, payload, resolveGrants);
   const sensitive = SENSITIVE_CENTERS.has(route.executionCenter);
-  const { completionPolicy = "all_verifiers", requiredVerifiers = ["result_outcome"] } = payload;
-  const verifiable = classification !== "unknown" && canVerifyLocally(completionPolicy, requiredVerifiers);
+  const { completionPolicy = "all_verifiers", requiredVerifiers = ["result_outcome"] } =
+    comparison ? { requiredVerifiers: ["github_instruction_comparison"] } : payload;
+  const verifiable = local && !Object.hasOwn(ELEVATED_PERMISSIONS, permission.level) && canVerifyLocally(completionPolicy, requiredVerifiers);
   const completed = permission.allowed && !sensitive && verifiable;
 
   let result;
@@ -133,6 +204,10 @@ export function execute(payload, source) {
     result = { outcome: "blocked", message: "Execution prevented by permission gate." };
     verification = { status: "blocked", method: "manual_confirmation_required" };
     nextSuggestedAction = "Provide the required explicit permission and create a new task.";
+  } else if (comparison) {
+    result = { outcome: "pending", message: "Waiting for an authorized GitHub comparison." };
+    verification = { status: "unverified", method: "awaiting_executor" };
+    nextSuggestedAction = "Run the read-only comparison for this task.";
   } else if (sensitive) {
     result = {
       outcome: "stub",
@@ -145,12 +220,7 @@ export function execute(payload, source) {
     verification = { status: "unverified", method: classification === "unknown" ? "classification_only" : "missing_evidence" };
     nextSuggestedAction = "Await an authorized executor.";
   } else {
-    result = {
-      outcome: "ok",
-      message: route.executionCenter === "memory"
-        ? "Signal classified and recorded by the memory route."
-        : "Signal classified and handled by the local route.",
-    };
+    result = { outcome: "ok", scope: "classification", message: "Signal classified locally." };
     verification = { status: "verified", method: "direct_result" };
     nextSuggestedAction = "Send the next signal.";
   }
@@ -163,7 +233,7 @@ export function execute(payload, source) {
     signalId: payload.signalId || null,
     type: payload.type || "signal",
     priority: payload.priority || "normal",
-    status: completed ? "COMPLETED" : "BLOCKED",
+    status: completed ? "COMPLETED" : comparison ? "PENDING" : "BLOCKED",
     classification,
     targetNode: route.targetNode,
     executionCenter: route.executionCenter,
@@ -174,7 +244,7 @@ export function execute(payload, source) {
     approvalPolicy: payload.approvalPolicy || null,
     approvalState: sensitive ? "required" : null,
     checkpointId: null,
-    payload,
+    payload: Object.fromEntries(Object.entries(payload).filter(([key]) => !["permissions", "receipt", "verificationResults", "approvalState"].includes(key))),
     result,
     verification,
     completionPolicy,

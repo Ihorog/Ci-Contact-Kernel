@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execute } from "../supabase/functions/_shared/ci-task.mjs";
+import { execute, createTaskExecutor } from "../supabase/functions/_shared/ci-task.mjs";
 
 function blocked(task) {
   assert.equal(task.status, "BLOCKED");
@@ -25,7 +25,14 @@ test("a caller cannot lower the route minimum or replace its grant", () => {
   for (const permissions of [{ externalApiWrite: true }, { repoWrite: true }]) {
     assert.match(execute({ ...repo, permissions }).permissionDecision, /^BLOCKED:/);
   }
-  const granted = execute({ ...repo, permissions: { repoWrite: true, externalApiWrite: true } });
+  const both = { repoWrite: true, externalApiWrite: true };
+  const claimed = execute({ ...repo, permissions: both });
+  assert.match(claimed.permissionDecision, /^BLOCKED:/);
+  blocked(claimed);
+  for (const grants of [{repoWrite:true}, {externalApiWrite:true}]) {
+    assert.match(createTaskExecutor(() => grants)(repo).permissionDecision, /^BLOCKED:/);
+  }
+  const granted = createTaskExecutor(() => both)(repo);
   assert.match(granted.permissionDecision, /^ALLOWED:/);
   assert.equal(granted.verification.method, "safe_stub");
   blocked(granted);

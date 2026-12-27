@@ -1,6 +1,8 @@
 import { execute } from '../supabase/functions/_shared/ci-task.mjs';
 import { isGithubReadbackAuthorized, projectGithubReadback, runGithubReadback } from './ciInstructionGithub.mjs';
 
+import { routePreview, runPreview } from './ciPreview.mjs';
+
 const retention = 7 * 24 * 3600 * 1000;
 const reply = (body, status = 200) => Response.json(body, { status });
 
@@ -60,6 +62,10 @@ export async function handleProcesses(request, storage, env = {}) {
     const expires = Date.now() + retention;
     if (!next) await storage.setAlarm(expires);
     const task = execute({ ...signal, type: signal.type || 'signal' }, 'signal');
+    if (env.CI_STAGE === 'preview' && routePreview(task) && task.verification.method === 'safe_stub') {
+      task.verification.method = 'preview_policy_required';
+      task.result = {outcome:'blocked', message:'Awaiting server policy and explicit run.'};
+    }
     sql.exec('INSERT INTO processes VALUES (?, ?, ?, ?, ?)', task.id, key, input, JSON.stringify(task), expires);
     return reply({ task }, 202);
   }
@@ -73,6 +79,9 @@ export async function handleProcesses(request, storage, env = {}) {
     const row = sql.exec('SELECT task FROM processes WHERE id = ?', match[1]).toArray()[0];
     if (!row) return reply({ error: 'Task not found' }, 404);
     const task = JSON.parse(row.task);
+    if (match[2] && env.CI_STAGE === 'preview' && routePreview(task)) {
+      return reply({task: await runPreview(task, env, storage)});
+    }
     if (!match[2] || !isGithubReadbackAuthorized(task, env)) return reply({ task: projectGithubReadback(task, env) });
     const updated = await runGithubReadback(task, env);
     sql.exec('UPDATE processes SET task = ? WHERE id = ?', JSON.stringify(updated), task.id);

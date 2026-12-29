@@ -43,7 +43,7 @@ final class CiContextClient implements CiContextProvider {
         this.session = session;
         this.operationRegistry = registry;
         this.localContextEngine = new CiLocalContextEngine(this.operationRegistry);
-        if (CiOwnerSession.enabled()) scheduleReceipts(0);
+        if (BuildConfig.CI_SYNTHETIC_TEST) scheduleReceipts(0);
     }
 
     private final Runnable syncReceipts = () -> {
@@ -52,10 +52,36 @@ final class CiContextClient implements CiContextProvider {
 
     private void scheduleReceipts(long delay) {
         mainHandler.removeCallbacks(syncReceipts);
-        // Receipt service not deployed. Keep SQLite outbox local.
+        // Only the loopback fixture accepts receipts until the B3 service is deployed.
+        if (BuildConfig.CI_SYNTHETIC_TEST) mainHandler.postDelayed(syncReceipts, delay);
+    }
+
+    private void sendSyntheticReceipts() {
+        if (closed || !BuildConfig.CI_SYNTHETIC_TEST || !"http://127.0.0.1:18791/ci/signal".equals(BuildConfig.CI_CLOUD_SIGNAL_URL)) return;
+        for (String id : operationRegistry.pendingCloudSync(8, "")) {
+            if (closed || !operationRegistry.beginCloudDispatch(id)) continue;
+            try {
+                // A receipt contains no context, user text or executable request.
+                JSONObject row = operationRegistry.cloudEnvelope(id, "");
+                JSONObject signal = new JSONObject().put("signalId", id).put("idempotencyKey", id)
+                        .put("source", "ci-point").put("type", "event")
+                        .put("evidenceHash", row.getString("evidence_hash"));
+                JSONObject reply = postJson(BuildConfig.CI_CLOUD_SIGNAL_URL, signal, id);
+                JSONObject task = reply.getJSONObject("task");
+                if (!id.equals(task.getString("signalId")) || !id.equals(task.getString("idempotencyKey")))
+                    throw new IllegalStateException("receipt_mismatch");
+                JSONObject binding = operationRegistry.bindRuntime(id, reply);
+                operationRegistry.finishCloudDispatch(id, !binding.optString("operation_id").isEmpty());
+            } catch (Exception unavailable) {
+                // Only these idempotent, non-executing receipts can be retried.
+                operationRegistry.deferReceipt(id);
+            }
+        }
+        if (!closed) scheduleReceipts(60000);
     }
 
     private void sendReceipts() {
+        if (BuildConfig.CI_SYNTHETIC_TEST) { sendSyntheticReceipts(); return; }
         if (closed || !CiOwnerSession.enabled()) return;
         String owner = session.owner();
         if (!owner.isEmpty()) for (String id : operationRegistry.pendingOwnerReceipts(8, owner)) {
@@ -303,7 +329,7 @@ final class CiContextClient implements CiContextProvider {
                     );
                 }
             } finally {
-                if (!closed && CiOwnerSession.enabled()) scheduleReceipts(0);
+                if (!closed && BuildConfig.CI_SYNTHETIC_TEST) scheduleReceipts(0);
             }
         });
     }

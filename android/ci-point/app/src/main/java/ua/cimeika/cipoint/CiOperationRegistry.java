@@ -204,6 +204,58 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         return out;
     }
 
+    List<String> pendingCloudSync(int limit, String excludeOperationId) {
+        List<String> out = new ArrayList<>();
+        int safeLimit = Math.max(1, Math.min(limit, 16));
+        Cursor cursor = getReadableDatabase().query(
+                TABLE,
+                new String[]{"operation_id"},
+                "point_owner IS NULL AND status IN ('resolved','failed') AND cloud_sync IN ('pending','deferred')" +
+                        (excludeOperationId == null || excludeOperationId.isEmpty()
+                                ? ""
+                                : " AND operation_id<>?"),
+                excludeOperationId == null || excludeOperationId.isEmpty()
+                        ? null
+                        : new String[]{excludeOperationId},
+                null,
+                null,
+                "updated_at_ms ASC",
+                Integer.toString(safeLimit)
+        );
+        try {
+            while (cursor.moveToNext()) out.add(cursor.getString(0));
+        } finally {
+            cursor.close();
+        }
+        return out;
+    }
+
+    boolean beginCloudDispatch(String operationId) {
+        if (operationId == null || operationId.isEmpty()) return false;
+        ContentValues values = new ContentValues();
+        values.put("cloud_sync", "inflight");
+        values.put("updated_at_ms", System.currentTimeMillis());
+        return getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND cloud_sync IN ('pending','deferred')",
+                new String[]{operationId}) == 1;
+    }
+
+    void deferReceipt(String id) {
+        ContentValues values = new ContentValues();
+        values.put("cloud_sync", "deferred");
+        values.put("updated_at_ms", System.currentTimeMillis());
+        getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND point_owner IS NULL AND cloud_sync='inflight'", new String[]{id});
+    }
+
+    void finishCloudDispatch(String operationId, boolean ok) {
+        ContentValues values = new ContentValues();
+        values.put("cloud_sync", ok ? "synced" : "uncertain");
+        values.put("updated_at_ms", System.currentTimeMillis());
+        getWritableDatabase().update(TABLE, values,
+                "operation_id=? AND cloud_sync='inflight'", new String[]{operationId});
+    }
+
     List<String> pendingOwnerReceipts(int limit, String owner) {
         List<String> out = new ArrayList<>();
         if (owner.isEmpty()) return out;

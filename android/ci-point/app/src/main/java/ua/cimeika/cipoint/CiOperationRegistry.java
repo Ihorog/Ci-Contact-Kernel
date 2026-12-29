@@ -17,7 +17,7 @@ import java.util.UUID;
 
 final class CiOperationRegistry extends SQLiteOpenHelper {
     private static final String DB_NAME = "ci_operation_registry.db";
-    private static final int DB_VERSION = 4;
+    private static final int DB_VERSION = 5;
     private static final String TABLE = "operation_log";
     private static final int MAX_LOCAL_JSON = 16_384;
 
@@ -34,7 +34,7 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         db.execSQL(
                 "CREATE TABLE " + TABLE + " (" +
                         "operation_id TEXT PRIMARY KEY," +
-                        "point_owner TEXT, point_intent TEXT," +
+                        "point_owner TEXT, point_intent TEXT, receipt_owner TEXT, receipt_hash TEXT, receipt_runtime_id TEXT, receipt_ack_json TEXT," +
                         "created_at_ms INTEGER NOT NULL," +
                         "updated_at_ms INTEGER NOT NULL," +
                         "kind TEXT NOT NULL," +
@@ -90,6 +90,12 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN point_owner TEXT");
             db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN point_intent TEXT");
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN receipt_owner TEXT");
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN receipt_hash TEXT");
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN receipt_runtime_id TEXT");
+            db.execSQL("ALTER TABLE " + TABLE + " ADD COLUMN receipt_ack_json TEXT");
+        }
     }
 
     String begin(String path, JSONObject body) {
@@ -97,6 +103,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
     }
 
     String begin(String path, JSONObject body, String owner, String intent) {
+        return begin(path, body, owner, intent, "");
+    }
+
+    String begin(String path, JSONObject body, String owner, String intent, String receiptOwner) {
         long now = System.currentTimeMillis();
         String id = "ci-op-" + UUID.randomUUID();
         JSONObject safeBody = body == null ? new JSONObject() : body;
@@ -108,6 +118,9 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         if (!owner.isEmpty() && !intent.isEmpty()) {
             values.put("point_owner", owner);
             values.put("point_intent", intent);
+        } else if (owner.isEmpty() && !receiptOwner.isEmpty()) {
+            // Only rows created while signed in get a receipt owner. Never backfill historical rows.
+            values.put("receipt_owner", receiptOwner);
         }
         values.put("created_at_ms", now);
         values.put("updated_at_ms", now);
@@ -191,30 +204,61 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
         return out;
     }
 
-    List<String> pendingCloudSync(int limit, String excludeOperationId) {
+    List<String> pendingOwnerReceipts(int limit, String owner) {
         List<String> out = new ArrayList<>();
-        int safeLimit = Math.max(1, Math.min(limit, 16));
-        Cursor cursor = getReadableDatabase().query(
-                TABLE,
-                new String[]{"operation_id"},
-                "point_owner IS NULL AND status IN ('resolved','failed') AND cloud_sync IN ('pending','deferred')" +
-                        (excludeOperationId == null || excludeOperationId.isEmpty()
-                                ? ""
-                                : " AND operation_id<>?"),
-                excludeOperationId == null || excludeOperationId.isEmpty()
-                        ? null
-                        : new String[]{excludeOperationId},
-                null,
-                null,
-                "updated_at_ms ASC",
-                Integer.toString(safeLimit)
-        );
-        try {
-            while (cursor.moveToNext()) out.add(cursor.getString(0));
-        } finally {
-            cursor.close();
+        if (owner.isEmpty()) return out;
+        long stale = System.currentTimeMillis() - 120000;
+        try (Cursor c = getReadableDatabase().query(TABLE, new String[]{"operation_id"},
+                "receipt_owner=? AND point_owner IS NULL AND status IN ('resolved','failed') AND (cloud_sync IN ('pending','deferred') OR (cloud_sync='inflight' AND updated_at_ms<?))",
+                new String[]{owner, Long.toString(stale)}, null, null, "updated_at_ms ASC", Integer.toString(Math.max(1, Math.min(limit, 8))))) {
+            while (c.moveToNext()) out.add(c.getString(0));
         }
         return out;
+    }
+
+    String claimOwnerReceipt(String id, String owner) {
+        if (owner.isEmpty()) return "";
+        SQLiteDatabase db = getWritableDatabase();
+        long now = System.currentTimeMillis();
+        db.beginTransaction();
+        try {
+            String hash;
+            try (Cursor c = db.query(TABLE, new String[]{"receipt_hash","evidence_json"},
+                    "operation_id=? AND receipt_owner=? AND point_owner IS NULL AND status IN ('resolved','failed') AND (cloud_sync IN ('pending','deferred') OR (cloud_sync='inflight' AND updated_at_ms<?))",
+                    new String[]{id,owner,Long.toString(now-120000)},null,null,null)) {
+                if (!c.moveToFirst()) return "";
+                hash = c.isNull(0) ? sha256(c.getString(1)) : c.getString(0);
+            }
+            ContentValues v = new ContentValues();
+            v.put("receipt_hash",hash); v.put("cloud_sync","inflight"); v.put("updated_at_ms",now);
+            if (db.update(TABLE,v,"operation_id=? AND receipt_owner=?",new String[]{id,owner})!=1) return "";
+            db.setTransactionSuccessful();
+            return hash;
+        } finally { db.endTransaction(); }
+    }
+
+    void deferOwnerReceipt(String id, String owner, boolean conflict) {
+        ContentValues v = new ContentValues();
+        v.put("cloud_sync",conflict?"conflict":"deferred");v.put("updated_at_ms",System.currentTimeMillis());
+        getWritableDatabase().update(TABLE,v,"operation_id=? AND receipt_owner=? AND cloud_sync='inflight'",new String[]{id,owner});
+    }
+
+    boolean finishOwnerReceipt(String id, String owner, String hash, JSONObject core) {
+        // Single atomic local commit; receipt verification is not device execution verification.
+        JSONObject task=core.optJSONObject("task");
+        JSONObject data=task==null?null:task.optJSONObject("payload");
+        if (task==null || data==null || !core.optBoolean("durableStorage",false)
+                || !"authorized-runtime".equals(core.optString("storageScope"))
+                || !"point-owner".equals(core.optString("receiptScope"))
+                || !id.equals(task.optString("signalId")) || !id.equals(task.optString("idempotencyKey"))
+                || !hash.equals(data.optString("evidenceHash"))
+                || !task.optString("id").matches("receipt-ci-op-[0-9a-f-]{36}")) return false;
+        ContentValues v=new ContentValues();
+        v.put("cloud_sync","synced"); v.put("updated_at_ms",System.currentTimeMillis());
+        v.put("receipt_runtime_id",task.optString("id")); v.put("receipt_ack_json",core.toString());
+        // Do not overwrite the actual operation's execution/verification state.
+        return getWritableDatabase().update(TABLE,v,"operation_id=? AND receipt_owner=? AND receipt_hash=? AND cloud_sync='inflight'",
+                new String[]{id,owner,hash})==1;
     }
 
     String pointIntent(String id, String owner) {
@@ -242,32 +286,6 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
                 "created_at_ms DESC, rowid DESC", "1")) {
             return c.moveToFirst() ? c.getString(0) : "";
         }
-    }
-
-    boolean beginCloudDispatch(String operationId) {
-        if (operationId == null || operationId.isEmpty()) return false;
-        ContentValues values = new ContentValues();
-        values.put("cloud_sync", "inflight");
-        values.put("updated_at_ms", System.currentTimeMillis());
-        return getWritableDatabase().update(TABLE, values,
-                "operation_id=? AND cloud_sync IN ('pending','deferred')",
-                new String[]{operationId}) == 1;
-    }
-
-    void deferReceipt(String id) {
-        ContentValues values = new ContentValues();
-        values.put("cloud_sync", "deferred");
-        values.put("updated_at_ms", System.currentTimeMillis());
-        getWritableDatabase().update(TABLE, values,
-                "operation_id=? AND point_owner IS NULL AND cloud_sync='inflight'", new String[]{id});
-    }
-
-    void finishCloudDispatch(String operationId, boolean ok) {
-        ContentValues values = new ContentValues();
-        values.put("cloud_sync", ok ? "synced" : "uncertain");
-        values.put("updated_at_ms", System.currentTimeMillis());
-        getWritableDatabase().update(TABLE, values,
-                "operation_id=? AND cloud_sync='inflight'", new String[]{operationId});
     }
 
     JSONObject bindRuntime(String operationId, JSONObject runtimeResponse) {
@@ -481,6 +499,10 @@ final class CiOperationRegistry extends SQLiteOpenHelper {
             out.put("total", total);
             out.put("resolved", resolved);
             out.put("cloud_pending", pending);
+            out.put("receipt_eligible_pending", scalar(db, "SELECT COUNT(*) FROM " + TABLE +
+                    " WHERE receipt_owner IS NOT NULL AND point_owner IS NULL AND cloud_sync IN ('pending','deferred','inflight') AND status IN ('resolved','failed')"));
+            out.put("receipt_local_only", scalar(db, "SELECT COUNT(*) FROM " + TABLE +
+                    " WHERE receipt_owner IS NULL AND point_owner IS NULL AND status IN ('resolved','failed')"));
             out.put("runtime_bound", runtimeBound);
             out.put("cloud_uncertain", scalar(db, "SELECT COUNT(*) FROM " + TABLE +
                     " WHERE cloud_sync IN ('inflight','uncertain','conflict')"));

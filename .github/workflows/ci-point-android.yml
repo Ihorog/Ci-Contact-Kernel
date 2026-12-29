@@ -19,7 +19,7 @@ on:
       - '.github/scripts/ci-point-collect-shots.sh'
       - '.github/scripts/ci-point-web-select.py'
   push:
-    branches: [main]
+    branches: [main, ci-point-owner-memory-091]
     tags: ['ci-point-v*']
     paths:
       - 'android/ci-point/**'
@@ -185,7 +185,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
-            bash .github/scripts/ci-point-emulator-smoke.sh
+            CI_POINT_VERSION=0.9.1 bash .github/scripts/ci-point-emulator-smoke.sh
             bash .github/scripts/ci-point-synthetic-smoke.sh
             bash .github/scripts/ci-point-field-smoke.sh
             adb uninstall ua.cimeika.ci || true
@@ -219,8 +219,8 @@ jobs:
           badging="$("$tools/aapt" dump badging "$apk")"
           printf '%s\n' "$badging" | head -1
           [[ "$badging" == *"name='ua.cimeika.ci'"* ]]
-          [[ "$badging" == *"versionCode='19'"* ]]
-          [[ "$badging" == *"versionName='0.9.0'"* ]]
+          [[ "$badging" == *"versionCode='20'"* ]]
+          [[ "$badging" == *"versionName='0.9.1'"* ]]
 
       - name: Upload signed phone APK
         uses: actions/upload-artifact@v7

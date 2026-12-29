@@ -21,7 +21,7 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 final class CiOwnerSession {
-    static final String CONTACT = "https://ci-link.vercel.app/ci/signal";
+    static final String CONTACT = "https://itrapcdvlhvyahbdvpdc.supabase.co/functions/v1/ci-link";
     private static final String AUTH = "https://itrapcdvlhvyahbdvpdc.supabase.co/auth/v1/token?grant_type=";
     private static final String KEY = "ci.owner.session.v1";
     private static final Object LOCK = new Object();
@@ -34,7 +34,13 @@ final class CiOwnerSession {
 
     static final class HttpError extends IOException {
         final int status;
-        HttpError(int status) { super("HTTP " + status); this.status = status; }
+        final boolean ownerMiss;
+        HttpError(int status) { this(status, false); }
+        HttpError(int status, boolean miss) {
+            super("HTTP " + status);
+            this.status = status;
+            ownerMiss = status == 404 && miss;
+        }
     }
 
     CiOwnerSession(Context context) {
@@ -49,8 +55,12 @@ final class CiOwnerSession {
     static boolean enabled() { return CONTACT.equals(BuildConfig.CI_CLOUD_SIGNAL_URL); }
 
     private static JSONObject post(String endpoint, JSONObject body, String token) throws Exception {
+        if (CiEmailOtp.endpoint(endpoint))
+            return send(new URL(endpoint), body, "", BuildConfig.CI_AUTH_PUBLIC_KEY);
         if (!endpoint.startsWith(AUTH) && !CONTACT.equals(endpoint)) throw new IOException("invalid_contact_origin");
-        return send(new URL(endpoint), body, token, endpoint.startsWith(AUTH) ? BuildConfig.CI_AUTH_PUBLIC_KEY : "");
+        if (CONTACT.equals(endpoint) && !body.optString("mode").matches("point[.](read|contact|approve)"))
+            throw new IOException("route_unavailable");
+        return send(new URL(endpoint), body, token, BuildConfig.CI_AUTH_PUBLIC_KEY);
     }
 
     static JSONObject send(URL url, JSONObject body, String token, String apiKey) throws Exception {
@@ -67,10 +77,24 @@ final class CiOwnerSession {
             if (!token.isEmpty()) {
                 c.setRequestProperty("Authorization", "Bearer " + token);
             }
+            byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+            if (CiEmailOtp.endpoint(url.toString())) c.setFixedLengthStreamingMode(payload.length);
             try (OutputStream out = c.getOutputStream()) {
-                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                out.write(payload);
             }
             int status = c.getResponseCode();
+            if (status == 404 && CONTACT.equals(url.toString()) && "point.read".equals(body.optString("mode"))) {
+                try (InputStream in = c.getErrorStream(); ByteArrayOutputStream error = new ByteArrayOutputStream()) {
+                    if (in != null) {
+                        int b;
+                        while (error.size() < 1024 && (b = in.read()) != -1) error.write(b);
+                        if (error.size() < 1024) {
+                            JSONObject result = new JSONObject(error.toString("UTF-8"));
+                            throw new HttpError(status, "operation_not_found".equals(result.optString("error")));
+                        }
+                    }
+                } catch (org.json.JSONException ignored) { }
+            }
             if (status < 200 || status >= 300) throw new HttpError(status);
             try (InputStream in = c.getInputStream(); ByteArrayOutputStream data = new ByteArrayOutputStream()) {
                 byte[] bytes = new byte[4096];
@@ -121,6 +145,21 @@ final class CiOwnerSession {
         return session;
     }
 
+    CiEmailOtp recovery() {
+        return new CiEmailOtp(new CiEmailOtp.State() {
+            private static final String LATCH = "owner.otp.requested.v1";
+            public boolean claimed() { return prefs.getBoolean(LATCH, false); }
+            public boolean claim() { return prefs.edit().putBoolean(LATCH, true).commit(); }
+            public void persist(JSONObject auth, String owner) throws Exception {
+                synchronized (LOCK) {
+                    String previous = load().optString("owner");
+                    if (!previous.isEmpty() && !owner.equals(previous)) throw new IOException("owner_mismatch");
+                    save(auth, owner);
+                }
+            }
+        }, transport);
+    }
+
     void signIn(String email, String password) throws Exception {
         synchronized (LOCK) {
             JSONObject auth = transport.post(AUTH + "password",
@@ -158,6 +197,33 @@ final class CiOwnerSession {
             JSONObject core = reply.getJSONObject("core");
             if (!operation.equals(reply.getString("operationId"))
                     || !operation.equals(core.getJSONObject("task").getString("signalId"))) throw new IOException("operation_mismatch");
+            return core;
+        }
+    }
+
+    JSONObject receipt(String owner, String operation, String hash, boolean read) throws Exception {
+        synchronized (LOCK) {
+            JSONObject session = load();
+            if (!enabled() || owner.isEmpty() || !owner.equals(session.optString("owner"))) throw new IOException("owner_required");
+            JSONObject body = new JSONObject().put("mode", read ? "point.receipt.read" : "point.receipt")
+                    .put("operationId", operation).put("evidenceHash", hash);
+            if (session.getLong("until") <= System.currentTimeMillis() / 1000 + 30) session = refresh(session, owner);
+            JSONObject reply;
+            try { reply = transport.post(CONTACT, body, session.getString("access")); }
+            catch (HttpError e) {
+                if (e.status != 401) throw e;
+                session = refresh(session, owner);
+                reply = transport.post(CONTACT, body, session.getString("access"));
+            }
+            JSONObject core = reply.getJSONObject("core");
+            JSONObject task = core.getJSONObject("task");
+            if (!operation.equals(reply.getString("operationId")) || !operation.equals(task.getString("signalId"))
+                    || !operation.equals(task.getString("idempotencyKey"))
+                    || !hash.equals(task.getJSONObject("payload").getString("evidenceHash"))
+                    || !core.optBoolean("durableStorage", false) || !"authorized-runtime".equals(core.optString("storageScope"))
+                    || !"point-owner".equals(core.optString("receiptScope"))
+                    || !task.getString("id").matches("receipt-ci-op-[0-9a-f-]{36}"))
+                throw new IOException("receipt_mismatch");
             return core;
         }
     }

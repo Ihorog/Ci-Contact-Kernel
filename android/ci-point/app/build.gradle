@@ -9,7 +9,7 @@ def ciOperatorHealthUrl =
                 'https://mcp-http.cimeika.com.ua/operator/health'
 def ciCloudSignalUrl =
         project.findProperty('CI_CLOUD_SIGNAL_URL') ?:
-                'https://ci-link.vercel.app/ci/signal'
+                'https://itrapcdvlhvyahbdvpdc.supabase.co/functions/v1/ci-link'
 
 def envOrProperty = { name ->
     def envValue = System.getenv(name)
@@ -44,8 +44,8 @@ android {
         minSdk 26
         targetSdk 33
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 19
-        versionName '0.9.0'
+        versionCode 20
+        versionName '0.9.1'
 
         buildConfigField 'String', 'CI_OPERATOR_BASE_URL',
                 quoteBuildConfig(ciOperatorBaseUrl)

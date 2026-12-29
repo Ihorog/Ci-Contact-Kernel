@@ -39,6 +39,7 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".CiOwnerHome" android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar" />
         <activity android:name=".CiSignInActivity" android:exported="false" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.Light" />
 

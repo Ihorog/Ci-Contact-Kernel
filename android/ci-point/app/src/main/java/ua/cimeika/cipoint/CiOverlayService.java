@@ -1947,8 +1947,8 @@ public final class CiOverlayService extends Service {
         builder.addAction(new Notification.Action.Builder(null, "Зупинити", android.app.PendingIntent.getService(this, 4,
                 new Intent(this, CiOverlayService.class).setAction(ACTION_STOP), flags)).build());
         if (CiOwnerSession.enabled()) {
-            builder.addAction(new Notification.Action.Builder(null, "Вхід власника", android.app.PendingIntent.getActivity(this, 0,
-                    new Intent(this, CiSignInActivity.class), flags)).build());
+            builder.addAction(new Notification.Action.Builder(null, "Моя пам’ять", android.app.PendingIntent.getActivity(this, 0,
+                    new Intent(this, CiOwnerHome.class), flags)).build());
             builder.addAction(new Notification.Action.Builder(null, "Повернути результат", android.app.PendingIntent.getService(this, 1,
                     new Intent(this, CiOverlayService.class).setAction(ACTION_OWNER_RETURN), flags)).build());
         }

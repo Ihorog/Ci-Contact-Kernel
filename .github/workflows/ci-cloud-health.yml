@@ -1,12 +1,7 @@
 name: Ci cloud health
 
 on:
-  schedule:
-    - cron: '13,43 * * * *'
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/ci-cloud-health.yml'
 
 permissions: {}
 

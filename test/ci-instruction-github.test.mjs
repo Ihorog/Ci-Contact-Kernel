@@ -78,6 +78,9 @@ test('private process POST runs only exact authorized operation and persists sam
     const path='https://fixture.invalid/ci/task/'+task.id;
     let res=await handleProcesses(new Request(path),storage,env);assert.equal((await res.json()).task.verification.method,'safe_stub');assert.equal(trace.length,0);
     res=await handleProcesses(new Request(path+'/run',{method:'POST'}),storage,env);const t=(await res.json()).task;
+    assert.equal(t.verification.matrix.what.feature, 'AGENTS.md');
+    assert.equal(t.verification.matrix.result.value, 1);
+    assert.equal(t.verification.matrix.external_completion_verified, false);
     assert.equal(t.result.github_source_observation.state,'verified_current');assert.equal(t.status,'BLOCKED');assert.equal(trace.length,3);
     res=await handleProcesses(new Request(path),storage,env);assert.equal((await res.json()).task.result.github_source_observation.state,'verified_current');
     assert.equal(trace.length,3);assert.equal(db.prepare('SELECT count(*) AS n FROM processes').get().n,1);
@@ -97,11 +100,67 @@ test('signal replay projects freshness and removed policy without modifying stor
     const result=await response.json();
     assert.equal(response.status,200);assert.equal(result.replayed,true);
     assert.deepEqual(JSON.parse(db.prepare('SELECT task FROM processes').get().task),t);
-    return result.task.result.github_source_observation.state;
+    const state = result.task.result.github_source_observation.state;
+    assert.equal(result.task.verification.matrix.result.value, state === 'verified_current' ? 1 : null);
+    return state;
   };
   try{
     assert.equal(await replay(fresh,env),'verified_current');
     assert.equal(await replay(stale,env),'no_current_telemetry');
     assert.equal(await replay(fresh,{}),'no_current_telemetry');
   }finally{db.close();}
+});
+
+function localStore(t) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const storage = { setAlarm: async () => {}, sql: { exec(query, ...args) {
+    const stmt = db.prepare(query);
+    if (!query.startsWith('SELECT')) return stmt.run(...args);
+    const rows = stmt.all(...args);
+    return { toArray: () => rows, one: () => rows[0], [Symbol.iterator]: () => rows[Symbol.iterator]() };
+  } } };
+  const call = (path, options) => handleProcesses(new Request('https://fixture.invalid/ci/' + path, options), storage, env);
+  const send = body => call('signal', { method: 'POST', body: JSON.stringify(body) });
+  return { db, call, send };
+}
+
+test('4x3: local readback, reconnect and conflicting replay', async t => {
+  const { db, call, send } = localStore(t);
+  const first = (await (await send({ signalId: 'A', type: 'fact' })).json()).task;
+  assert.equal(first.status, 'COMPLETED');
+  const m = first.verification.matrix;
+  for (const k of ['where', 'what', 'why', 'result']) {
+    assert.deepEqual(Object.keys(m[k]), ['feature', 'unit', 'value']);
+  }
+  assert.equal(m.operation_id, first.id);
+  assert.equal(m.external_completion_verified, false);
+  const again = await (await send({ type: 'fact', signalId: 'A' })).json();
+  assert.equal(again.replayed, true);
+  assert.deepEqual(again.task, first);
+  assert.equal((await send({ signalId: 'A', type: 'task' })).status, 409);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM processes').get().n, 1);
+  assert.deepEqual((await (await call('tasks')).json()).tasks, [first]);
+});
+
+test('4x3: input cannot turn a saved signal into a completed action', async t => {
+  const { db, call, send } = localStore(t);
+  const result = await send({ signalId: 'B', type: 'fact', action: 'publish',
+    matrix: { external_completion_verified: true }, approvalState: 'approved' });
+  const { task } = await result.json();
+  assert.equal(task.status, 'BLOCKED');
+  assert.equal(task.verification.matrix.external_completion_verified, false);
+  assert.equal(task.verification.method, 'action_readback_required');
+  assert.deepEqual(task.verificationResults, []);
+  assert.equal(JSON.parse(db.prepare('SELECT task FROM processes').get().task).status, 'BLOCKED');
+  assert.deepEqual((await (await call('task/' + task.id)).json()).task, task);
+});
+
+test('CI-DEP-014: a mismatched row cannot select a different authorized operation', async t => {
+  const { db, call, send } = localStore(t);
+  const first = (await (await send({ signalId: 'A' })).json()).task;
+  db.prepare('UPDATE processes SET task=?').run(JSON.stringify(task));
+  assert.equal((await call('task/' + first.id + '/run', { method: 'POST' })).status, 409);
+  assert.equal((await send({ signalId: 'A' })).status, 409);
+  assert.equal((await call('task/unknown')).status, 404);
 });

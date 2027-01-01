@@ -381,6 +381,11 @@ final class CiContextClient implements CiContextProvider {
         if (closed || !CiOwnerSession.enabled()) return;
         cloudExecutor.execute(() -> {
             String owner = session.owner();
+            // An approval must identify the selected operation. Only passive restore may use latest.
+            if (owner.isEmpty() || requestedId == null || (approve && requestedId.trim().isEmpty())) {
+                deliverError(callback, "no_owner_operation");
+                return;
+            }
             String id = requestedId.isEmpty() ? operationRegistry.latestPoint(owner) : requestedId;
             String intent = operationRegistry.pointIntent(id, owner);
             if (intent.isEmpty()) { deliverError(callback, "no_owner_operation"); return; }
